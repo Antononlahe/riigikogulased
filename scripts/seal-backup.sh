@@ -2,7 +2,10 @@
 # Run from the repository root. Only ciphertext and its checksum leave the runner.
 set -euo pipefail
 umask 077
-: "${ARCHIVE_PUBLIC_KEY:?Set ARCHIVE_PUBLIC_KEY to the backup recipient public key}"
+if [[ -z "${ARCHIVE_PUBLIC_KEY:-}" ]]; then
+  ARCHIVE_PUBLIC_KEY=$(cat scripts/backup-recipient.asc)
+fi
+[[ "$ARCHIVE_PUBLIC_KEY" == '-----BEGIN PGP PUBLIC KEY BLOCK-----'* ]] || exit 1
 kind=${1:?Use database or sources}
 out=${2:?Choose an output directory}
 mkdir -p "$out"
@@ -31,6 +34,12 @@ case "$kind" in
     [[ -s "$work/files" ]] || { echo "No archive changes"; exit 0; }
     xargs -0 sha256sum -- < "$work/files" > "$work/SHA256SUMS"
     tar -czf - --null -T "$work/files" -C "$work" BASE_COMMIT SHA256SUMS | encrypt > "$work/sealed"
+    ;;
+  dump-file)
+    # Encrypt the same custom dump used for the restore rehearsal.
+    test -s "${3:?Missing dump}"
+    kind=database
+    encrypt < "$3" > "$work/sealed"
     ;;
   database)
     : "${DATABASE_URL:?DATABASE_URL is required}"

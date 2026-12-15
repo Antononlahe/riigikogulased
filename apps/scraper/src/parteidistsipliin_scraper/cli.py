@@ -954,29 +954,33 @@ def kuluhuvitised() -> None:
     to members by normalized name (the CSV has no DOB). No network; no alignment refresh (additive).
     """
     with db.connect() as conn:
-        name_to_id = db.member_norm_name_to_id(conn)
-        total = matched = 0
-        unmatched: list[str] = []
-        for path in sorted(_EXPENSE_DIR.glob("koond_????.csv")):
-            year = int(path.stem.split("_")[1])
-            koond = (_EXPENSE_DIR / f"koond_{year}.csv").read_text(encoding="utf-8")
-            liikide = (_EXPENSE_DIR / f"liikide_{year}.csv").read_text(encoding="utf-8")
-            for r in parse_expense_year(koond, liikide, year):
-                total += 1
-                mid = name_to_id.get(r.norm_name)
-                if mid is None:
-                    unmatched.append(f"{r.raw_name} ({year})")
-                    continue
-                db.upsert_member_expense(
-                    conn,
-                    member_id=mid,
-                    year=year,
-                    limit_eur=r.limit_eur,
-                    spent_eur=r.spent_eur,
-                    breakdown=r.breakdown,
-                )
-                matched += 1
-        conn.commit()
+        _expenses(conn)
+
+
+def _expenses(conn) -> None:
+    name_to_id = db.member_norm_name_to_id(conn)
+    total = matched = 0
+    unmatched: list[str] = []
+    for path in sorted(_EXPENSE_DIR.glob("koond_????.csv")):
+        year = int(path.stem.split("_")[1])
+        koond = (_EXPENSE_DIR / f"koond_{year}.csv").read_text(encoding="utf-8")
+        liikide = (_EXPENSE_DIR / f"liikide_{year}.csv").read_text(encoding="utf-8")
+        for r in parse_expense_year(koond, liikide, year):
+            total += 1
+            mid = name_to_id.get(r.norm_name)
+            if mid is None:
+                unmatched.append(f"{r.raw_name} ({year})")
+                continue
+            db.upsert_member_expense(
+                conn,
+                member_id=mid,
+                year=year,
+                limit_eur=r.limit_eur,
+                spent_eur=r.spent_eur,
+                breakdown=r.breakdown,
+            )
+            matched += 1
+
     typer.echo(f"Kuluhüvitised: {matched}/{total} rows matched to members.")
     if unmatched:
         typer.echo(f"  unmatched ({len(unmatched)}): {', '.join(unmatched)}")
@@ -1020,3 +1024,63 @@ def status() -> None:
     """Check scraper coverage and schema version in a read-only transaction."""
     with db.connect() as conn:
         typer.echo(json.dumps(coverage.status(conn, ApiVoteCache()), default=str, sort_keys=True))
+
+
+def _archive_votes(conn, cache: ApiVoteCache) -> int:
+    """Fill holes in XV without overwriting already recorded votes or current names."""
+    ctx = _new_context(cache)
+    existing = {r["id"] for r in conn.execute("SELECT riigikogu_uuid::text id FROM votes")}
+    missing = [v for v in cache.read_votings() if v.membership == 15 and v.uuid not in existing]
+    if missing:
+        ctx.member_id_by_uuid = {
+            r["riigikogu_id"]: r["id"] for r in conn.execute("SELECT riigikogu_id,id FROM members")
+        }
+        write_sessions(conn, ctx)
+        for vote in missing:
+            write_voting(conn, vote, ctx)
+    parliament.refresh_faction_history(conn)
+    parliament.restore_history(conn, cache.read_service_history())
+    db.refresh_alignment(conn)
+    return len(missing)
+
+
+@app.command()
+def prepare_release() -> None:
+    """Upgrade an existing installation. Run against a restored copy before the live job."""
+    cache = ApiVoteCache()
+    with db.connect() as conn:
+        before = coverage.status(conn, cache)
+        conn.commit()
+        if before["schema_version"] < "0027" or before["active_members"] != 101:
+            raise ValueError("Check schema and roster before the release")
+        if before["term_conflicts"] or before["missing_terms"] or before["duplicate_committees"]:
+            raise ValueError("Repair source conflicts before migrating")
+        conn.execute("SET LOCAL lock_timeout='3s'")
+        conn.execute("SET LOCAL statement_timeout='180s'")
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('riigikogu.release'))")
+        ran = db.migrate_pending(conn)
+        conn.commit()
+        typer.echo(f"Applied migrations {ran}")
+        # Keep network round trips and archive processing outside the DDL locks.
+        if before["missing_archived_votes"] or "0029" in ran:
+            added = _archive_votes(conn, cache)
+            typer.echo(f"Recovered {added} missing votes.")
+        if (
+            not conn.execute(
+                "SELECT 1 FROM election_releases WHERE election_code='RK_2023'"
+            ).fetchone()
+            or before["missing_archived_votes"]
+        ):
+            _replay_elections(conn, skip_stale=True)
+        if before["expenses"] < 335:
+            _expenses(conn)
+        if db.pending_migrations(db._applied_versions(conn)):
+            raise ValueError("Schema is behind the release")
+        conn.commit()
+        after = coverage.status(conn, cache)
+        for field in ("votes", "ballots", "speeches", "expenses"):
+            if after[field] < before[field]:
+                raise ValueError(f"Unexpected decrease in {field}")
+        if after["missing_archived_votes"] or after["missing_sessions"]:
+            raise ValueError("Incomplete vote coverage")
+        typer.echo(json.dumps(after, default=str, sort_keys=True))

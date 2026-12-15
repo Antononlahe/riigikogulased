@@ -1,0 +1,95 @@
+name: Rehearse and release
+
+on:
+  push:
+    branches: [release-preview, release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/release' || github.ref == 'refs/heads/release-preview'
+    uses: ./.github/workflows/ci.yml
+
+  database:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: riigikogu-api
+      cancel-in-progress: false
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: local
+          POSTGRES_DB: rehearsal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Confirm this is a fast-forward from the current production branch
+        run: git merge-base --is-ancestor origin/main HEAD
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+        working-directory: apps/scraper
+      - name: Make a backup and restore the same dump into isolated PostgreSQL
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ARCHIVE_PUBLIC_KEY: ${{ vars.ARCHIVE_PUBLIC_KEY }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: scripts/release-backup.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: before-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sealed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Rehearse migrations and recovery
+        env:
+          DATABASE_URL: postgresql://postgres:local@127.0.0.1:5432/rehearsal
+        run: scripts/prepare-release.sh
+      - name: Check that the release is still current
+        if: github.ref == 'refs/heads/release'
+        run: |
+          git fetch origin main release
+          git merge-base --is-ancestor origin/main HEAD
+          test "$(git rev-parse origin/release)" = "$GITHUB_SHA"
+      - name: Apply the rehearsed migrations and verify production
+        if: github.ref == 'refs/heads/release'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: scripts/prepare-release.sh
+
+  promote:
+    if: github.ref == 'refs/heads/release'
+    needs: database
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fast-forward main to trigger Coolify
+        run: |
+          test "$(git rev-parse origin/release)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor origin/main HEAD
+          git push origin HEAD:refs/heads/main
+      - name: Verify the new release and live data
+        run: scripts/check-site.sh
+        timeout-minutes: 15

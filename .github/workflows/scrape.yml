@@ -2,7 +2,7 @@ name: Scheduled scrape
 
 on:
   schedule:
-    - cron: "0 5 * * *"   # 05:00 UTC = ~08:00 Tallinn, after overnight publishing
+    - cron: "23 5 * * *"  # 05:23 UTC = ~08:00 Tallinn, after overnight publishing
   workflow_dispatch:
     inputs:
       command:
@@ -24,6 +24,7 @@ jobs:
       run:
         working-directory: apps/scraper
     env:
+      UV_PYTHON: "3.12"
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       # ApiClient defaults to https://api.riigikogu.ee; override only if needed.
       RIIGIKOGU_API_BASE: ${{ vars.RIIGIKOGU_API_BASE || 'https://api.riigikogu.ee' }}
@@ -31,16 +32,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+        if: inputs.command == 'status'
       - run: uv sync --frozen --extra nlp
+        if: inputs.command != 'status'
       - name: Check backup readiness
         if: inputs.command == 'status'
         env:
           HAS_RECIPIENT: ${{ vars.ARCHIVE_PUBLIC_KEY != '' }}
-        run: echo "Encrypted backup recipient configured = $HAS_RECIPIENT"
+        run: |
+          if [[ "$HAS_RECIPIENT" != true ]]; then test -s ../../scripts/backup-recipient.asc; fi
+          uv run --frozen parteidistsipliin-scraper status
       - name: Retrieve the latest accepted count before manual activation
         if: startsWith(inputs.command, 'activate-term ')
         run: uv run --frozen --extra nlp parteidistsipliin-scraper election --refresh
       - name: Run scraper
+        if: inputs.command != 'status'
         # On a schedule there are no inputs, so `command` falls back to "daily". Pass the
         # value through an env var rather than interpolating ${{ }} straight into the shell
         # (avoids the script-injection footgun and the awkward empty-string check).

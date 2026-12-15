@@ -4,14 +4,8 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: |
-        if [[ -z "$ARCHIVE_PUBLIC_KEY" ]]; then
-          echo "::warning::No ARCHIVE_PUBLIC_KEY configured. No source backup was uploaded."
-          exit 0
-        fi
-        scripts/seal-backup.sh sources "$RUNNER_TEMP/sealed"
+      run: scripts/seal-backup.sh sources "$RUNNER_TEMP/sealed"
     - uses: actions/upload-artifact@v4
-      if: env.ARCHIVE_PUBLIC_KEY != ''
       with:
         name: sources-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/sealed/

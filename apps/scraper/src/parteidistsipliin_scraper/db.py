@@ -221,6 +221,13 @@ def apply_migrations(conn: psycopg.Connection, migrations_dir: Path | None = Non
         ")"
     )
     conn.commit()
+    return migrate_pending(conn, migrations_dir, commit_each=True)
+
+
+def migrate_pending(
+    conn: psycopg.Connection, migrations_dir: Path | None = None, *, commit_each: bool = False
+) -> list[str]:
+    """Apply a release as one transaction, unless running the standalone migration CLI."""
     applied = _applied_versions(conn)
     ran: list[str] = []
     for path in pending_migrations(applied, migrations_dir):
@@ -230,7 +237,8 @@ def apply_migrations(conn: psycopg.Connection, migrations_dir: Path | None = Non
             "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
             (version,),
         )
-        conn.commit()
+        if commit_each:
+            conn.commit()
         ran.append(version)
     return ran
 
