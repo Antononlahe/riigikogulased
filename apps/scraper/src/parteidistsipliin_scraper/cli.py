@@ -794,7 +794,10 @@ def verbatims(
         start_date = start.date()
     elif scheduled:
         with db.connect() as conn:
-            start_date = parliament.overlap_start(conn, "verbatims", end_date, days=14)
+            # Edited transcripts can arrive months after a sitting. Recheck a full
+            # year once a month, reusing indexed texts for unchanged speeches.
+            days = 365 if end_date.day == 1 else 14
+            start_date = parliament.overlap_start(conn, "verbatims", end_date, days=days)
     else:
         raise typer.BadParameter("--from is required for a manual range")
     cache = VerbatimCache()

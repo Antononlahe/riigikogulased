@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 
 from parteidistsipliin_scraper.verbatim_parse import SpeechRecord
 
@@ -18,7 +19,28 @@ def _check_coverage(stored, sitting: dict, records: list[SpeechRecord]) -> None:
         if ev.get("type") == "SPEECH" and ev.get("date")
     }
     indexed = {datetime.fromisoformat(r.spoken_at) for r in records if r.spoken_at}
-    # A corrected time or a shortened chair intervention can disappear. Require
+    # Editors sometimes move the start of the same intervention by a few seconds.
+    # Credit at most one new time per missing time. Never reuse an existing match.
+    available = indexed - old
+    for previous in stored:
+        ts = previous["spoken_at"]
+        if previous["superseded"] or ts is None or ts not in old or ts in actual:
+            continue
+        candidates = {
+            new_time
+            for record in records
+            if record.member_id == previous["member_id"]
+            and record.spoken_at
+            and (new_time := datetime.fromisoformat(record.spoken_at)) in available
+            and abs(new_time - ts) <= timedelta(seconds=30)
+            and SequenceMatcher(None, previous["opening"], record.text[:160]).ratio() >= 0.70
+        }
+        if len(candidates) == 1:
+            replacement = candidates.pop()
+            old.remove(ts)
+            old.add(replacement)
+            available.remove(replacement)
+    # A shortened chair intervention can disappear. Require
     # coverage at both ends, 95% of previous times and 90% in the MP index.
     if (
         None in old
@@ -39,7 +61,8 @@ def reconcile(conn, number: int, day: date, sitting: dict, records: list[SpeechR
     if any(r.steno_link != link for r in records):
         return 0
     stored = conn.execute(
-        """SELECT id,speech_key,spoken_at,superseded FROM member_speeches
+        """SELECT id,speech_key,spoken_at,superseded,member_id,left(text,160) AS opening
+           FROM member_speeches
            LEFT JOIN service_windows USING(term_number,member_id)
            WHERE term_number=%s AND sitting_date=%s AND steno_link=%s
              AND (served IS NULL OR sitting_date <@ served)""",

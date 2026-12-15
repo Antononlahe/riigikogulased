@@ -457,3 +457,18 @@ def test_transcript_revision_after_key_prefix_and_live_sitting(conn, monkeypatch
     monkeypatch.setattr(terms, "today", lambda: date(2023, 6, 11))
     assert ingest(conn, [different], no_lemma=False, fresh=True) == 1
     assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 1
+
+
+def test_retimed_transcript_needs_matching_text(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    old = _transcript("School " * 20)
+    monkeypatch.setattr(cli, "lemmatize", lambda text: text.lower())
+    cli._ingest_verbatims(conn, [old], no_lemma=False, fresh=True)
+    revised = _transcript("Unrelated " * 20)
+    event = revised["agendaItems"][0]["events"][0]
+    event["date"] = "2023-06-10T09:00:19+00:00"
+    with pytest.raises(ValueError, match="Incomplete transcript"), conn.transaction():
+        cli._ingest_verbatims(conn, [revised], no_lemma=False, fresh=True)
+    event["text"] = "School " * 19 + "policy."
+    assert cli._ingest_verbatims(conn, [revised], no_lemma=False, fresh=True) == 2
+    assert conn.execute("SELECT text FROM web_speeches").fetchall() == [{"text": event["text"]}]
