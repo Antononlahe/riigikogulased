@@ -316,3 +316,57 @@ def test_speeches_follow_service_gaps_and_reentry(conn):
     assert conn.execute("SELECT max(ended_on) last FROM service_periods").fetchone()[
         "last"
     ] == date(2024, 9, 1)
+
+
+def test_repair_skips_indexed_speeches(conn, monkeypatch):
+    ctx = WriteContext(roster_number=15)
+    write_member(conn, member(15, "2023-04-01"), ctx)
+    sitting = {
+        "date": "2023-06-10",
+        "membership": 15,
+        "agendaItems": [
+            {
+                "events": [
+                    {
+                        "type": "SPEECH",
+                        "speaker": "A",
+                        "date": "2023-06-10T09:00:00",
+                        "text": "School " * 20,
+                    }
+                ]
+            }
+        ],
+    }
+    calls = []
+
+    def lemma(text):
+        calls.append(text)
+        return "school"
+
+    monkeypatch.setattr(cli, "lemmatize", lemma)
+    assert cli._ingest_verbatims(conn, [sitting], no_lemma=False, indexed=set()) == 1
+    keys = {r["speech_key"] for r in conn.execute("SELECT speech_key FROM member_speeches")}
+    assert cli._ingest_verbatims(conn, [sitting], no_lemma=False, indexed=keys) == 0
+    assert len(calls) == 1
+
+
+def test_release_migration_batch_rolls_back_on_error(conn, tmp_path):
+    (tmp_path / "9901_first.sql").write_text("CREATE TABLE release_example(n int)")
+    (tmp_path / "9902_failure.sql").write_text("SELECT 1 / 0")
+    with pytest.raises(psycopg.errors.DivisionByZero), conn.transaction():
+        db.migrate_pending(conn, tmp_path)
+    assert conn.execute("SELECT to_regclass('release_example') t").fetchone()["t"] is None
+    assert "9901" not in db._applied_versions(conn)
+
+
+def test_backfill_never_activates_a_historical_voter(conn):
+    ctx = WriteContext(roster_number=15)
+    vote = Voting.model_validate(voting("2024-01-03", 15))
+    write_voting(conn, vote, ctx)
+    terms.refresh_faction_history(conn)
+    assert not conn.execute("SELECT active FROM members").fetchone()["active"]
+    assert not conn.execute("SELECT active FROM web_members").fetchone()["active"]
+    write_member(conn, member(15, "2024-01-01"), ctx)
+    write_voting(conn, vote, WriteContext(roster_number=15))
+    assert conn.execute("SELECT active FROM members").fetchone()["active"]
+    assert conn.execute("SELECT active FROM web_members").fetchone()["active"]

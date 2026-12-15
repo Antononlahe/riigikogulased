@@ -692,7 +692,9 @@ def _month_ranges(start: date, end: date):
         cur = nxt
 
 
-def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int = 500) -> int:
+def _ingest_verbatims(
+    conn, sittings: list[dict], *, no_lemma: bool, chunk: int = 500, indexed: set[str] | None = None
+) -> int:
     """Parse sittings -> member speeches, lemmatise, bulk-upsert. Returns speeches written.
 
     Writes are batched (chunked executemany) rather than one round-trip per speech: at ~5k
@@ -710,6 +712,8 @@ def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int 
             raise ValueError(f"Transcript on {day} conflicts with the published term")
         speakers = coverage.serving_speakers(by_term[number], windows, number, day)
         for rec in parse_sitting(sitting, speakers):
+            if indexed is not None and rec.speech_key in indexed:
+                continue
             lemmas = None if no_lemma else lemmatize(rec.text)
             batch.append(
                 (
@@ -731,6 +735,25 @@ def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int 
                 batch = []
     n += db.upsert_speeches(conn, batch)
     return n
+
+
+@app.command()
+def repair_transcripts() -> None:
+    """Recover missing speech entries without replacing newer indexed transcripts."""
+    sittings = VerbatimCache().read_all()
+    with db.connect() as conn:
+        indexed = {
+            r["speech_key"]
+            for r in conn.execute(
+                """SELECT speech_key FROM member_speeches
+                   WHERE search IS NOT NULL OR lemma_text IS NOT NULL"""
+            )
+        }
+        conn.commit()
+        changed = _ingest_verbatims(conn, sittings, no_lemma=False, indexed=indexed)
+        if changed:
+            db.refresh_signatures(conn)
+        typer.echo(f"Repaired {changed} entries across {len(sittings)} transcript sittings.")
 
 
 @app.command()

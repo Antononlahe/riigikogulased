@@ -38,6 +38,6 @@ Set `TEST_DATABASE_URL` to an empty PostgreSQL database with a name ending in `_
 
 ## Data and deployment
 
-The Python scraper writes PostgreSQL. The Next.js web app reads from term-specific SQL views. Coolify runs the app and PostgreSQL on Hetzner. GitHub Actions refreshes the sources. Before merging a schema change, follow the [release sequence](docs/elections-2027.md) and check the backup recipient configuration.
+The Python scraper writes PostgreSQL. The Next.js web app reads from term-specific SQL views. Coolify runs the app and PostgreSQL on Hetzner. GitHub Actions refreshes the sources. Push to `release` for a tested, backed-up [automatic release](docs/elections-2027.md). Push to `release-preview` for a rehearsal only. Direct updates to `main` trigger Coolify immediately and bypass this sequence.
 
 Voting and parliamentary data come from the [Riigikogu open data API](https://api.riigikogu.ee) under CC-BY-SA 3.0. The archive is adapted into monthly replay files. Election data comes from the [State Electoral Office](https://opendata.valimised.ee/). Registered party history comes from the [Estonian e-Business Register](https://ariregister.rik.ee/est/political_party/).

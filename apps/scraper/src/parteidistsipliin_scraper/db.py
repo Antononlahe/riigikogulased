@@ -53,10 +53,11 @@ def upsert_member(conn: psycopg.Connection, riigikogu_id: str, full_name: str) -
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO members (riigikogu_id, full_name, slug)
+            -- A vote confirms identity. Only the roster can activate a seat.
+            INSERT INTO members (riigikogu_id, full_name, slug, active)
             SELECT %s,%s,CASE WHEN EXISTS(
               SELECT FROM members WHERE slug=%s AND riigikogu_id<>%s
-            ) THEN %s ELSE %s END
+            ) THEN %s ELSE %s END, false
             ON CONFLICT (riigikogu_id) DO UPDATE
               SET full_name = EXCLUDED.full_name
             RETURNING id

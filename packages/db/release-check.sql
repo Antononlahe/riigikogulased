@@ -22,7 +22,7 @@ WITH required(name) AS (
       'web_term', 'web_votes', 'web_members', 'web_ballot_alignment',
       'web_caucuses', 'web_decisiveness', 'web_election_results', 'web_expenses',
       'web_faction_terms', 'web_signature_terms', 'web_speech_stats', 'web_speeches',
-      'attributed_speeches', 'member_terms', 'riigikogu_terms', 'member_current_party',
+      'attributed_speeches', 'searchable_speeches', 'term_votes', 'member_terms', 'riigikogu_terms', 'member_current_party',
       'member_attendance', 'faction_attendance', 'member_discipline', 'faction_discipline',
       'candidacies', 'election_poll_status', 'election_releases',
       'hundred_day_counts', 'hundred_day_review'
@@ -37,6 +37,16 @@ END IF;
 IF NOT (
     EXISTS (SELECT FROM public.web_term WHERE number = 15 AND published)
     AND (SELECT count(*) FROM public.web_members WHERE active) = 101
+    AND (SELECT count(*) FROM public.members WHERE active) = 101
+    AND NOT EXISTS (
+        SELECT FROM public.members m
+        FULL JOIN (
+            SELECT mt.member_id FROM public.member_terms mt
+            JOIN public.riigikogu_terms t ON t.number=mt.term_number
+            WHERE t.published AND t.ended_on IS NULL AND mt.active
+        ) current_roster ON current_roster.member_id=m.id
+        WHERE m.active IS DISTINCT FROM (current_roster.member_id IS NOT NULL)
+    )
     AND EXISTS (SELECT FROM public.web_votes)
     AND EXISTS (SELECT FROM public.web_speeches WHERE search IS NOT NULL)
     AND (SELECT count(*) = 968 AND count(personal_votes) = 968 AND sum(personal_votes) = 610299

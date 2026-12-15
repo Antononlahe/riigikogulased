@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: "Scraper command (status | daily | backfill --from YYYY-MM-DD --to YYYY-MM-DD | members)"
+        description: "Scraper command (status | daily | repair-transcripts | backfill --from YYYY-MM-DD --to YYYY-MM-DD | members)"
         type: string
         default: daily
 

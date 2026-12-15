@@ -1,0 +1,31 @@
+name: Maintain active schedules
+on:
+  schedule:
+    - cron: "41 6 3,17 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  renew:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Renew scheduled workflows without creating commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for name in scrape.yml backup.yml election.yml schedules.yml; do
+            endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/$name"
+            state=$(gh api "$endpoint" --jq .state)
+            case "$state" in
+              active|disabled_inactivity)
+                gh api --method PUT "$endpoint/enable"
+                test "$(gh api "$endpoint" --jq .state)" = active
+                echo "Renewed $name"
+                ;;
+              *) echo "Preserved $name in state $state" ;;
+            esac
+          done

@@ -50,7 +50,7 @@ the raw search pages are large fuzzy result sets (`AriregisterCache` handles com
 
 The live site is **https://riigikogulased.zatkin.ee** — Coolify on a Hetzner VPS
 (CPX12, Helsinki, 204.168.190.32 / 2a01:4f9:c013:6794::1; migrated 2026-07-07, plan in
-`migra.md`). **Deploy = push to `main`**: Coolify builds `apps/web/Dockerfile` (base
+`migra.md`). **Deploy by pushing to `release`**. Actions verifies a backup, rehearses migrations and checks production before advancing `main`. Use `release-preview` to rehearse. Direct pushes to main bypass this process. Coolify builds `apps/web/Dockerfile` (base
 directory `/apps/web`, port 3000, Next.js `output: "standalone"`). No CLI deploy step.
 
 - Supply `DATABASE_URL` at runtime. Requests select a published term, and the shared

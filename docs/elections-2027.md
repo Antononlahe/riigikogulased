@@ -2,15 +2,37 @@
 
 The parliamentary dashboard stays on XV until an operator verifies the declaration and activates XVI. Use `/?term=15` for the permanent archive and `/en/?term=15` for English. The same parameter works on a member, search, expense or statistics page. The election directory lives at `/valimised` and `/en/valimised`. Append `?year=2023` for the previous election.
 
-## Before merging
+## Releasing a change
 
-1. Confirm the production host, PostgreSQL major version, current schema, backup retention and free space. A merge to main triggers a Coolify build. Keep the existing web release pinned during migration. Pause scheduled writers and take a fresh backup. Never run `rebuild` on the live database.
-2. Run the [storage audit](../packages/db/storage-audit.sql) with a read-only role. Missing terms or conflicting sessions require repair before migration. Check the names, validity and complete definitions of both trigram indexes. A missing duplicate is fine. If the surviving index has a different name, use that name for any later maintenance.
-3. Restore off-host into an isolated PostgreSQL 18 database with `pg_trgm` available. Rehearse the migration and new app there first. Review query latency and peak disk and WAL usage with real data.
-4. In a maintenance window, migrate the intended database with current code. Use a direct PostgreSQL connection. Run the 2023 election import, restore gaps and check the totals. Confirm the read-only app role can select the new views and tables. Deploy the matching web app and scraper together. Keep the runtime `DATABASE_URL` in Coolify. A build no longer needs it. The web service uses two bounded pools of at most five connections each with fixed term startup options. A transaction pooler that drops startup options is incompatible.
-5. Check ET and EN, a named MP, an expense year, a speech search and both election pages. Resume the daily schedule. Check the timestamps and the encrypted archive artifact after its first run.
+Coolify watches `main`. Push a tested commit to `release` to run the [release workflow](../.github/workflows/release.yml). A direct merge or push to `main` bypasses the database checks. Limit who can update both branches in the repository settings. Keep the Coolify build context set to `/apps/web` and supply `DATABASE_URL` at runtime. The app uses a direct PostgreSQL connection with two bounded pools of up to five connections each. Poolers that discard startup options are incompatible.
 
-From the repository root, with the appropriate connection selected separately for each database, run the following checks.
+From a clean checkout based on the latest main, use the following commands. The first push runs the optional rehearsal. The second requests a production release.
+
+```bash
+git fetch origin
+git merge-base --is-ancestor origin/main HEAD
+git push origin HEAD:release-preview
+# Check the rehearsal results in Actions.
+git push origin HEAD:release
+```
+
+1. Both branches run CI, including a fresh replay into PostgreSQL 18. The database job runs after both test suites succeed. It shares a concurrency group with the daily scraper.
+2. The runner exports a compressed database dump, encrypts it, verifies the checksum and restores the same dump into isolated PostgreSQL 18. Only encrypted files and checksums are uploaded. An unsuccessful upload or restore stops the job. The runner deletes the temporary plaintext dump.
+3. The rehearsal applies all pending migrations in one transaction on the restored copy. Archive repair runs after schema locks are released. It fills missing XV votes, refreshes the 2023 election and expense records when needed and checks the published data. The preview branch stops here.
+4. Only the release branch repeats the upgrade against production. The workflow rechecks the head commit before changes. A failed migration rolls the migration transaction back. A later failure can leave completed migrations in place. Investigate before retrying and keep each migration compatible with the previous reader until the web rollout completes.
+5. The promotion job fast-forwards `main`, then verifies the matching web build at `/api/health`, ET and EN pages, member links and an XV speech search. If GitHub blocks promotion because a workflow file changed or branch protection requires review, confirm the database job succeeded and the exact tested commit is still current before an authorized maintainer fast-forwards main. A failed live check requires inspecting Coolify. A health check failure does not roll back a completed database change.
+
+The database job needs the existing `DATABASE_URL` Actions secret and a role with dump and migration permissions. The promotion job needs permission to update main. Confirm the production host, free space and provider backup retention. Allow disk and WAL headroom for the largest indexes. Keep automatic backups enabled. Never run `rebuild` on the live database.
+
+## Scraper monitoring
+
+The daily job runs at 05:23 UTC and catches up from its stored progress with a three-day overlap. A twice-monthly workflow renews schedules via GitHub's API. It preserves manually disabled workflows. If all schedules lapse, re-enable them in Actions. Check the latest successful run even when a workflow is active.
+
+Run the **Scheduled scrape** workflow with `status` for a read-only report. Use `daily` to catch up from a missed schedule. Use `repair-transcripts` for historical gaps. This replays the committed transcript archive, skips already indexed entries and recalculates signatures if it adds speeches. Use an explicit backfill for older vote gaps outside the committed archive. A parliamentary recess may have no votes. Check the successful import dates as well as the latest published entries.
+
+## Manual maintenance and diagnostics
+
+For a separately selected database, the following commands are available for audits, incident recovery and initial setup.
 
 ```bash
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f packages/db/storage-audit.sql
@@ -28,8 +50,8 @@ Migration 0028 removes only the verified duplicate, with a two-second lock wait.
 
 ## Backup and recovery
 
-- Configure the repository variable `ARCHIVE_PUBLIC_KEY` with the full ASCII-armoured public OpenPGP encryption key. Keep the corresponding private key offline. Use the existing `DATABASE_URL` Actions secret for the scraper. The backup role must have access to every object to be dumped. Verify the TLS configuration for the remote connection.
-- Scheduled backups stream a compressed custom-format dump through GnuPG. Only ciphertext and its checksum are uploaded. Database artifacts expire after 14 days. The source job stores changed cache files and thumbnails against a base commit for 30 days. Without a recipient there is no upload. The workflow logs a warning on source runs. Test the backup manually, retain the provider's automated backups and copy important encrypted releases to long-term storage before expiry. Public repository artifacts are accessible to others. Never upload unencrypted files.
+- The default recipient is [the public OpenPGP key](../scripts/backup-recipient.asc). To rotate it, set the repository variable `ARCHIVE_PUBLIC_KEY` to another full ASCII-armoured public key. Retain the old recovery key for older backups. Keep the corresponding private key offline. Use the existing `DATABASE_URL` Actions secret for the scraper. The backup role must have access to every object to be dumped. Verify the TLS configuration for the remote connection.
+- Scheduled backups stream a compressed custom-format dump through GnuPG. Only ciphertext and its checksum are uploaded. Database artifacts expire after 14 days. The source job stores changed cache files and thumbnails against a base commit for 30 days. Missing or invalid recipient material fails the backup. Test the backup manually, retain the provider's automated backups and copy important encrypted releases to long-term storage before expiry. Public repository artifacts are accessible to others. Never upload unencrypted files.
 - Keep the candidate XML, contacts, private roster snapshots and raw source exports out of commits. Each accepted election release uses hashed, gzipped inputs and an atomic manifest. Preserve each election correction with its source time. An empty 2027 report is expected until publication. The election poller retains the last valid release on failure.
 - Create a new empty staging database first. Set `RESTORE_DATABASE_URL` only for that database. Verify the archive signature or delivery channel as well as the checksum. These checksums detect accidental corruption. Public-key encryption alone cannot authenticate a sender.
 
