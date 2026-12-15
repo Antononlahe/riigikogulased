@@ -7,8 +7,8 @@ Python CLI that crawls the Riigikogu vote archive and writes to Postgres.
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv sync                    # install deps + create .venv
-cp ../../.env.example .env # or symlink the root .env
+uv sync --frozen --extra dev
+cp .env.example .env       # set a local DATABASE_URL
 ```
 
 ## Commands
@@ -18,11 +18,14 @@ cp ../../.env.example .env # or symlink the root .env
 # votes already in the DB.
 uv run parteidistsipliin-scraper backfill --from 2023-04-10 --to 2024-12-31
 
-# Scrape just yesterday's sittings. Designed for GitHub Actions cron.
+# Resume through yesterday in Tallinn with a three-day overlap.
 uv run parteidistsipliin-scraper daily
 
-# Refresh members + current party affiliations.
+# Refresh the verified roster, committees and districts.
 uv run parteidistsipliin-scraper members
+uv run parteidistsipliin-scraper erakond --refresh
+uv run --frozen --extra nlp parteidistsipliin-scraper verbatims
+uv run parteidistsipliin-scraper election --election-code RK_2027 --refresh
 ```
 
 ## Layout
@@ -38,8 +41,13 @@ uv run parteidistsipliin-scraper members
 The `parsers/` package is an empty placeholder: the HTML parsers were removed in the v0.2 API
 cutover. Reintroduce one only if a concrete API data gap appears.
 
-## Tests
+## Tests and operations
 
-`pytest` runs offline against committed fixtures under `fixtures/api/` and the raw cache under
-`cache/`; no test hits the network. `rebuild` replays the committed cache to reproduce the DB
-with no network access.
+Run `uv run --frozen --extra dev pytest -q`. Database tests require a dedicated
+`TEST_DATABASE_URL` ending in a database name with the suffix `_test`. The suite
+uses local fixtures and PostgreSQL. It makes no upstream requests.
+
+The [operations guide](../../docs/elections-2027.md) covers the encrypted source
+deltas, `verify-archive`, term activation and recovery. Keep private candidate XML and
+roster snapshots outside version control. The [storage guide](../../docs/storage.md)
+covers the optional verified `compact-speeches` conversion.

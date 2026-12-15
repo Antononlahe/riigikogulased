@@ -10,7 +10,7 @@ import { PartyBadge } from "@/components/party-badge";
 import { ScrollableTable } from "@/components/ui/scrollable-table";
 import { PartyFilterBar } from "@/components/party-filter-bar";
 import { SortMenu } from "@/components/sort-menu";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 
 // `hide` trims lower-value columns on small screens (the table only shows at sm+; cards take over
 // below). Counted votes is the least useful at a glance, so it drops until md.
@@ -89,6 +89,7 @@ export function MembersTable({ rows }: { rows: MemberDisciplineRow[] }) {
   return (
     <MotionConfig reducedMotion="user">
       <PartyFilterBar
+        rows={rows}
         party={party}
         onParty={setParty}
         showFormer={showFormer}

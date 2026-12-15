@@ -3,17 +3,17 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
 import { ESTONIA_PATH, projectEstonia } from "@/lib/estonia-geo";
-import { PARTY_ORDER, partyToken } from "@/lib/party";
+import { presentParties, partyToken } from "@/lib/party";
 import type { BirthPin } from "@/lib/varia";
 
 /** party -> members, in PARTY_ORDER then a trailing "-" bucket for the unaffiliated. */
 function partySlices(members: BirthPin["members"]) {
   const groups = new Map<string | null, BirthPin["members"]>();
-  for (const order of [...PARTY_ORDER, null]) groups.set(order, []);
-  for (const m of members) groups.get(PARTY_ORDER.includes(m.party as never) ? m.party : null)!.push(m);
+  for (const order of [...presentParties(members.map(m => m.party)), null]) groups.set(order, []);
+  for (const m of members) groups.get(m.party)!.push(m);
   return [...groups.entries()].filter(([, ms]) => ms.length > 0);
 }
 

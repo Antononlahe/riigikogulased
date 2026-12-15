@@ -1,5 +1,7 @@
 "use client";
 
+import { browserTerm } from "@/lib/term";
+
 // Member-page speech BROWSE list. Collapsed by default; on first
 // open it fetches /api/speeches (no `q` -> browse mode). Sort + year + sitting-type
 // filters refetch from page 0; "load more" pages by offset. Search (SpeechSearch) is the
@@ -48,7 +50,7 @@ export function SpeechBrowse({
       if (year) p.set("year", year);
       if (type) p.set("type", type);
       try {
-        const res = await fetch(`/api/speeches?${p}`);
+        const res = await fetch(browserTerm(`/api/speeches?${p}`));
         const data = (await res.json()) as { items: SpeechBrowseItem[] };
         if (id !== reqId.current) return;
         setItems((prev) => (offset === 0 ? data.items : [...prev, ...data.items]));

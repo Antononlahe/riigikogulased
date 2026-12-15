@@ -10,8 +10,6 @@ import {
 } from "@/lib/varia-queries";
 import type { PeopleRow, PeopleMember, ChildRow, BirthPin } from "@/lib/varia";
 
-export const revalidate = 86400;
-
 export default async function PeoplePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

@@ -53,7 +53,7 @@ export default async function OgImage({
       `SELECT m.full_name AS "fullName", m.photo_url AS "photoUrl",
               mcp.party_short_name AS party,
               md.counted_votes AS counted, md.aligned_votes AS aligned, md.defections
-         FROM members m
+         FROM web_members m
          LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
          LEFT JOIN member_discipline md ON md.member_id = m.id
         WHERE m.slug = $1`,
@@ -68,7 +68,7 @@ export default async function OgImage({
   const ink = (r?.party && PARTY_INK[r.party]) || "#1c1a16";
   const photo = await photoDataUri(r?.photoUrl ?? null);
   const pct =
-    r?.counted && r.aligned != null ? Math.round((100 * r.aligned) / r.counted) : null;
+    r?.counted && r.counted >= 20 && r.aligned != null ? Math.round((100 * r.aligned) / r.counted) : null;
   const en = locale === "en";
   const sub =
     pct != null && r

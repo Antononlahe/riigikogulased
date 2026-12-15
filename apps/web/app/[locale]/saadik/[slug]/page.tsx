@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
+import { redirect } from "@/i18n/routing";
 import { getTranslations, setRequestLocale } from "next-intl/server";
-import { pool } from "@/lib/db";
+import { pool, currentTerm } from "@/lib/db";
 import { getMemberDetail, getPeerAverages, type PeerAverages } from "@/lib/queries";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
@@ -18,18 +19,6 @@ import { ExpensePanel } from "@/components/member/expense-panel";
 import { getMemberExpenses } from "@/lib/expenses-queries";
 import { RATE_FLOOR_DAYS, DAYS_PER_MONTH } from "@/lib/speeches";
 
-export const revalidate = 86400; // daily; data refreshes once/day via the scraper cron
-export const dynamicParams = true;
-// ponytail: prerender NO member pages at build (empty list) -- avoids re-reading every member's
-// full vote history on each deploy (~200MB DB egress/deploy). But the presence of
-// generateStaticParams + dynamicParams=true still makes each page ISR-cached on-demand (first
-// visit per page per hour renders + caches, rest are CDN HITs). Returning [] is the sweet spot:
-// zero build egress AND cached pages. (An empty list here, unlike no function at all, keeps the
-// route ISR rather than falling back to per-request dynamic rendering.)
-export function generateStaticParams(): { slug: string }[] {
-  return [];
-}
-
 // Shared member links should carry the member's name, not the generic site title.
 export async function generateMetadata({
   params,
@@ -38,7 +27,7 @@ export async function generateMetadata({
 }) {
   const { slug } = await params;
   try {
-    const { rows } = await pool.query(`SELECT full_name FROM members WHERE slug = $1`, [slug]);
+    const { rows } = await pool.query(`SELECT full_name FROM web_members WHERE slug = $1`, [slug]);
     const name = rows[0]?.full_name as string | undefined;
     return name ? { title: `${name} — Riigikogulased` } : {};
   } catch {
@@ -56,20 +45,23 @@ export default async function MemberPage({
   const t = await getTranslations("memberDetail");
   const nav = await getTranslations("nav");
 
-  let detail = null;
-  try {
-    detail = await getMemberDetail(slug);
-  } catch {
-    detail = null;
+  const d = await getMemberDetail(slug);
+  if (!d) {
+    // Keep an old unqualified bookmark useful after a member leaves Parliament.
+    if ((await currentTerm()).term === 16) {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM members m JOIN member_terms mt ON mt.member_id=m.id
+          WHERE m.slug=$1 AND mt.term_number=15 AND mt.confirmed`, [slug],
+      );
+      if (rows.length) redirect({ locale, href: `/saadik/${encodeURIComponent(slug)}?term=15` });
+    }
+    notFound();
   }
-  if (!detail) notFound();
 
-  const d = detail;
-
-  // Tenure this term (mandate start -> now) -- a headline identity fact shown prominently under
+  // Tenure this term (mandate start through the selected period) -- a headline identity fact shown prominently under
   // the name. `tenureNew` flags members with under ~3 months served.
   const tenureDays = d.member.mandateStartedOn
-    ? Math.floor((Date.now() - Date.parse(d.member.mandateStartedOn)) / 86_400_000)
+    ? Math.floor((Date.parse(d.member.asOf) - Date.parse(d.member.mandateStartedOn)) / 86_400_000)
     : null;
   const tenureNew = tenureDays != null && tenureDays < RATE_FLOOR_DAYS;
   const tenureLabel =
@@ -100,6 +92,11 @@ export default async function MemberPage({
         <Breadcrumbs items={[{ label: nav("members"), href: "/saadikud" }, { label: d.member.fullName }]} />
         <MemberHeader member={d.member} />
         <p className="mt-1 text-xs uppercase tracking-wide text-muted-foreground">{t("cycle")}</p>
+        {d.member.otherTerm && (
+          <a className="text-sm underline underline-offset-4" href={`?term=${d.member.otherTerm}`}>
+            {d.member.otherTerm === 15 ? "XV" : "XVI"} Riigikogu →
+          </a>
+        )}
         {tenureLabel && (
           <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
             {tenureLabel}
@@ -141,6 +138,7 @@ export default async function MemberPage({
                   stats={speechStats}
                   memberId={d.member.memberId}
                   boardRole={d.member.boardRole}
+                  asOf={d.member.asOf}
                   mandateStartedOn={d.member.mandateStartedOn}
                   avgSpeeches={peers?.avgSpeeches}
                 />
@@ -156,7 +154,6 @@ export default async function MemberPage({
               <div id="valimised" className="scroll-mt-12">
                 <ElectionPanel
                   election={election}
-                  active={d.member.active}
                   enteredOn={d.member.mandateStartedOn}
                 />
               </div>

@@ -6,8 +6,6 @@ import { Generations } from "@/components/varia/generations";
 import { getMembersWithAge } from "@/lib/varia-queries";
 import type { GenRow } from "@/lib/varia";
 
-export const revalidate = 86400;
-
 export default async function GenerationsPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

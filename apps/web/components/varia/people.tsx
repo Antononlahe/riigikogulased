@@ -2,9 +2,9 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
-import { partyToken, isKnownParty, PARTY_ORDER, type PartyShort } from "@/lib/party";
+import { partyToken, presentParties } from "@/lib/party";
 import { scrollIntoViewSmooth } from "@/lib/scroll";
 import {
   DropdownMenu,
@@ -28,12 +28,12 @@ function Section({ id, title, sub, children }: { id?: string; title: string; sub
   );
 }
 
-/** Members per fraktsioon, palette order, biggest first; unknown/ERK members dropped. */
-function partyCounts(members: PeopleMember[]): { party: PartyShort; count: number }[] {
-  const m = new Map<PartyShort, number>();
+/** Members per fraktsioon, palette order, biggest first. */
+function partyCounts(members: PeopleMember[]): { party: string; count: number }[] {
+  const m = new Map<string, number>();
   for (const x of members)
-    if (isKnownParty(x.party)) m.set(x.party, (m.get(x.party) ?? 0) + 1);
-  return PARTY_ORDER.filter((p) => m.has(p))
+    if (x.party) m.set(x.party, (m.get(x.party) ?? 0) + 1);
+  return presentParties(m.keys())
     .map((p) => ({ party: p, count: m.get(p)! }))
     .sort((a, b) => b.count - a.count);
 }
@@ -46,8 +46,8 @@ function PartyTally({
   onToggle,
 }: {
   members: PeopleMember[];
-  active?: PartyShort | null;
-  onToggle?: (p: PartyShort) => void;
+  active?: string | null;
+  onToggle?: (p: string) => void;
 }) {
   const counts = partyCounts(members);
   if (counts.length === 0) return null;
@@ -83,7 +83,7 @@ function PartyTally({
  *  (no need to persist across re-opens). Radix handles open/close, escape, outside-click. */
 function PeoplePopup({ trigger, members }: { trigger: React.ReactNode; members: PeopleMember[] }) {
   const t = useTranslations("varia");
-  const [filter, setFilter] = useState<PartyShort | null>(null);
+  const [filter, setFilter] = useState<string | null>(null);
   const shown = filter ? members.filter((m) => m.party === filter) : members;
   return (
     <DropdownMenu onOpenChange={(open) => !open && setFilter(null)}>
@@ -180,7 +180,7 @@ export function Universities({ rows, noUni = [] }: { rows: PeopleRow[]; noUni?: 
   const [open, setOpen] = useState<string | null>(null);
   // One row open at a time, so a single filter suffices; reset it on every open/close toggle so it
   // never persists across the dropdown.
-  const [filter, setFilter] = useState<PartyShort | null>(null);
+  const [filter, setFilter] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [info, setInfo] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
@@ -280,7 +280,7 @@ export function Children({ rows }: { rows: ChildRow[] }) {
   const t = useTranslations("varia");
   const [showAll, setShowAll] = useState(false);
   const [info, setInfo] = useState(false);
-  const [filter, setFilter] = useState<PartyShort | null>(null);
+  const [filter, setFilter] = useState<string | null>(null);
   // Filtering/expanding reflows the list; re-anchor these controls to the top so it never lands
   // the viewport mid-list ("cut midway").
   const filterRef = useRef<HTMLDivElement>(null);
@@ -294,11 +294,11 @@ export function Children({ rows }: { rows: ChildRow[] }) {
   const top = showAll ? filtered : filtered.slice(0, CHILDREN_PREVIEW);
 
   // Per-fraktsioon "average per family": sum / members-with-data (>= MIN_PARTY, else "-"). `n`
-  // (all members present, incl. unstated) gates whether the box filters. Only the six fraktsioons.
+  // (all members present, incl. unstated) gates whether the box filters.
   const byParty = useMemo(() => {
-    const acc = new Map<PartyShort, { sum: number; withData: number; n: number }>();
+    const acc = new Map<string, { sum: number; withData: number; n: number }>();
     for (const c of rows) {
-      if (!isKnownParty(c.partyShortName)) continue;
+      if (!c.partyShortName) continue;
       const e = acc.get(c.partyShortName) ?? { sum: 0, withData: 0, n: 0 };
       e.n += 1;
       if (c.children != null) {
@@ -307,7 +307,7 @@ export function Children({ rows }: { rows: ChildRow[] }) {
       }
       acc.set(c.partyShortName, e);
     }
-    return PARTY_ORDER.map((p) => {
+    return presentParties(acc.keys()).map((p) => {
       const e = acc.get(p);
       return { party: p, n: e?.n ?? 0, value: e && e.withData >= MIN_PARTY ? (e.sum / e.withData).toFixed(1) : "-" };
     });

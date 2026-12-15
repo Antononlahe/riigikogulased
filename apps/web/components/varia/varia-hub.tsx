@@ -1,4 +1,4 @@
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 
 export type VariaTile = { href: string; title: string; desc: string };
 

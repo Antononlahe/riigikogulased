@@ -38,7 +38,7 @@ const SELECT = `
          yes_count AS "yesCount", no_count AS "noCount", defections,
          cf_yes_count AS "cfYesCount", cf_no_count AS "cfNoCount",
          passed, cf_passed AS "cfPassed", flip_gap AS "flipGap"
-    FROM vote_decisiveness`;
+    FROM web_decisiveness`;
 
 async function withDefectors(rows: Omit<DecisiveVote, "defectors">[]): Promise<DecisiveVote[]> {
   if (rows.length === 0) return [];
@@ -46,8 +46,8 @@ async function withDefectors(rows: Omit<DecisiveVote, "defectors">[]): Promise<D
     `SELECT ba.vote_id AS "voteId", m.full_name AS "fullName", m.slug,
             p.short_name AS "partyShortName",
             ba.member_choice AS choice, ba.party_majority_choice AS "partyLine"
-       FROM ballot_alignment ba
-       JOIN members m ON m.id = ba.member_id
+       FROM web_ballot_alignment ba
+       JOIN web_members m ON m.id = ba.member_id
        LEFT JOIN parties p ON p.id = ba.party_id
       WHERE ba.vote_id = ANY($1)
         AND NOT ba.is_procedural
@@ -91,7 +91,7 @@ export async function getCloseVotes(limit = 50): Promise<DecisiveVote[]> {
 /** Headline denominator: how many non-procedural votes had any defection at all. */
 export async function getDefectionVoteCount(): Promise<number> {
   const { rows } = await pool.query(
-    `SELECT COUNT(*)::int AS n FROM vote_decisiveness WHERE defections > 0`,
+    `SELECT COUNT(*)::int AS n FROM web_decisiveness WHERE defections > 0`,
   );
   return rows[0]?.n ?? 0;
 }

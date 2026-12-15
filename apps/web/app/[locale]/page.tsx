@@ -5,7 +5,6 @@ import { StatCard, type StatCardRow } from "@/components/stat-card";
 import { HubRails } from "@/components/hub-rails";
 import { getStatHighlights, getHubRails, HREF, type PersonHighlight } from "@/lib/hub-queries";
 
-export const revalidate = 86400; // daily; data refreshes once/day via the scraper cron
 
 // Front page: a hub of superlative cards, each showing a metric's two extremes (most and least)
 // from the leaderboard behind it. The flagship discipline table lives at /saadikud.

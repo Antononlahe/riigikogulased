@@ -7,8 +7,6 @@ import { FactionMetricBars } from "@/components/factions/faction-metric-bars";
 import { getAbsenceLeaderboard } from "@/lib/varia-queries";
 import type { AbsenceRow } from "@/lib/varia";
 
-export const revalidate = 86400; // daily; data refreshes once/day via the scraper cron
-
 export default async function AbsencePage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

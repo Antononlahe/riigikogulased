@@ -41,10 +41,9 @@ source** was added for one concrete API gap: the Riigikogu API carries only **fr
 (parliamentary faction) membership, never **erakond** (party) membership, so party (erakond)
 membership comes from the **äriregister political-party registry** (`ariregister.rik.ee/
 est/political_party/`, server-rendered HTML, matched to members by **name + date of birth**;
-client/parser in `ariregister_*.py`, populated by the `erakond` CLI command). Raw JSON
-(API) and raw HTML (äriregister) are archived in the git-committed cache
-(`apps/scraper/cache/{api,ariregister}/`) so the offline `rebuild` reproduces the DB with no
-network. The äriregister cache is stored **gzip-compressed** (`*.html.gz`, ~2.6MB) because
+client/parser in `ariregister_*.py`, populated by the `erakond` CLI command). The public cache contains monthly compressed voting records and historical snapshots.
+Current rosters and election feeds belong in the private encrypted archive.
+See [operations](docs/elections-2027.md) for recovery and verification. The äriregister cache is stored **gzip-compressed** (`*.html.gz`, ~2.6MB) because
 the raw search pages are large fuzzy result sets (`AriregisterCache` handles compression).
 
 ## Deploying the web app (READ THIS before touching deps or deploying)
@@ -54,10 +53,9 @@ The live site is **https://riigikogulased.zatkin.ee** — Coolify on a Hetzner V
 `migra.md`). **Deploy = push to `main`**: Coolify builds `apps/web/Dockerfile` (base
 directory `/apps/web`, port 3000, Next.js `output: "standalone"`). No CLI deploy step.
 
-- `DATABASE_URL` is set in Coolify as a **build-time** variable — the static pages (home
-  hub, /saadikud, /statistika/*) prerender from the DB during `next build`, and prod must
-  already be on the required migration before deploy. (Member pages are NOT prerendered:
-  their `generateStaticParams` returns `[]` on purpose — on-demand ISR, zero build egress.)
+- Supply `DATABASE_URL` at runtime. Requests select a published term, and the shared
+  data cache is scoped by database and term. Apply migrations before the matching deployment.
+  Use the isolated PostgreSQL CI service for tests and keep live credentials out of builds.
 - **Prod Postgres is Coolify Postgres 18 on the same VPS** (moved off Neon 2026-07-07).
   The web app connects via the internal container URL; the scraper (GitHub Actions secret)
   and local `.env` files use the public URL. Keep Coolify DB backups enabled — the VPS
@@ -138,13 +136,19 @@ discipline view consults the table, so no code change is needed.
   429 above that — observed live); `ApiClient` hard-throttles to 1 req/s and backs off on
   429/5xx. Identify with the configured user-agent and attribute data under
   **CC-BY-SA 3.0**. Tests run offline against committed fixtures under
-  `apps/scraper/fixtures/api/`; the `rebuild` command replays the committed raw cache
+  `apps/scraper/fixtures/api/`; the `rebuild` command replays the committed cache
   under `apps/scraper/cache/api/` with no network.
 - **No emoji in code, commits, or docs.**
 
 ## Data model (cheatsheet)
 
-Current (migration `0001_initial.sql`):
+Start with migrations 0028–0031 for the current model. A member can have many
+`member_terms` and `service_periods`. Use the `web_*` read views in the web app, and
+`term_votes` and `searchable_speeches` with explicit term filters for cross-term work.
+`candidacies` holds the validated current snapshot. The election results and actual
+service are separate facts. See [the storage notes](docs/storage.md) for search.
+
+Earlier migrations and their original fields follow.
 
 - `parties` — fraktsioons
 - `members` — MPs (one row forever, even across terms). v0.2/A2 enriched it with

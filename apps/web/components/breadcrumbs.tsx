@@ -1,4 +1,4 @@
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import type { ComponentProps } from "react";
 
 type Href = ComponentProps<typeof Link>["href"];

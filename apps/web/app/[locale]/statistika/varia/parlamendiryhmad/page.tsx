@@ -6,8 +6,6 @@ import { Network } from "@/components/varia/network";
 import { getFriendshipMembers, getCauseMembers } from "@/lib/varia-queries";
 import type { CaucusMember } from "@/lib/varia";
 
-export const revalidate = 86400;
-
 export default async function NetworkPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

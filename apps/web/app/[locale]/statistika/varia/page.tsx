@@ -3,8 +3,6 @@ import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { VariaHub, type VariaTile } from "@/components/varia/varia-hub";
 
-export const revalidate = 86400;
-
 export default async function VariaHubPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

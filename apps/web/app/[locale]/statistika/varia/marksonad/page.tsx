@@ -7,8 +7,6 @@ import { SignatureWords } from "@/components/varia/signature-words";
 import { getPartySignatureWords, getMemberSignatureWords } from "@/lib/varia-queries";
 import type { PartyWords, MemberWord } from "@/lib/varia";
 
-export const revalidate = 86400;
-
 export default async function SignatureWordsPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);

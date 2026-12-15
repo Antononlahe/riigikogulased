@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight, Info } from "lucide-react";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { MemberAvatar } from "@/components/member-avatar";
 import { PartyBadge } from "@/components/party-badge";
 import { partyToken } from "@/lib/party";

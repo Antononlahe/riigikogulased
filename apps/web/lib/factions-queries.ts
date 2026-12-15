@@ -22,7 +22,7 @@ export async function getFactionComparison(): Promise<FactionComparisonRow[]> {
     LEFT JOIN (
       SELECT mcp.party_id, COUNT(*) AS member_count
       FROM member_current_party mcp
-      JOIN members m ON m.id = mcp.member_id
+      JOIN web_members m ON m.id = mcp.member_id
       WHERE mcp.party_id IS NOT NULL AND m.active
       GROUP BY mcp.party_id
     ) mc ON mc.party_id = p.id
@@ -30,7 +30,7 @@ export async function getFactionComparison(): Promise<FactionComparisonRow[]> {
     -- across all years (member_expenses, 2023-25). Attributed by current faction.
     LEFT JOIN (
       SELECT mcp.party_id, SUM(e.spent_eur) AS spent, SUM(e.limit_eur) AS lim
-      FROM member_expenses e
+      FROM web_expenses e
       JOIN member_current_party mcp ON mcp.member_id = e.member_id
       WHERE mcp.party_id IS NOT NULL
       GROUP BY mcp.party_id
@@ -38,7 +38,7 @@ export async function getFactionComparison(): Promise<FactionComparisonRow[]> {
     -- parties also holds non-parliamentary erakonds (seeded by the äriregister
     -- reconciliation, 0003); restrict to actual fraktsioons -- parties that have/had a
     -- faction bench. COALESCE keeps a faction with no scored votes yet at 0 rather than dropped.
-    WHERE EXISTS (SELECT 1 FROM member_faction_terms mft WHERE mft.party_id = p.id)
+    WHERE EXISTS (SELECT 1 FROM web_faction_terms mft WHERE mft.party_id = p.id)
     ORDER BY p.id
   `);
   return rows as FactionComparisonRow[];

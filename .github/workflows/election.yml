@@ -1,0 +1,46 @@
+name: Riigikogu 2027 open data
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 7,15 * * *"
+    # UTC, including the close at 18:00 UTC on 7 March and the second count.
+    - cron: "*/10 17-23 7 3 *"
+    - cron: "*/15 * 8 3 *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: election-releases
+  cancel-in-progress: false
+
+jobs:
+  election:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Limit automatic polling to the election cycle
+        id: window
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [[ "$MANUAL" == true || $(date -u +%Y) -le 2027 ]]; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.window.outputs.active
+      - uses: astral-sh/setup-uv@v6
+        if: steps.window.outputs.active
+      - name: Validate and publish RK_2027
+        if: steps.window.outputs.active
+        working-directory: apps/scraper
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
+        run: |
+          flags=()
+          if [[ "$SCHEDULED" == true ]]; then flags+=(--pending-only); fi
+          uv run --frozen parteidistsipliin-scraper election --election-code RK_2027 --refresh "${flags[@]}"
+      - uses: ./.github/actions/archive
+        if: steps.window.outputs.active
+        env:
+          ARCHIVE_PUBLIC_KEY: ${{ vars.ARCHIVE_PUBLIC_KEY }}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 from datetime import date
 from pathlib import Path
 
@@ -22,11 +23,13 @@ def _slugify(name: str) -> str:
 
 def connect() -> psycopg.Connection:
     url = os.environ["DATABASE_URL"]
-    return psycopg.connect(url, row_factory=dict_row)
+    return psycopg.connect(url, row_factory=dict_row, options="-c timezone=Europe/Tallinn")
 
 
 def upsert_party(
-    conn: psycopg.Connection, short_name: str, name: str | None = None,
+    conn: psycopg.Connection,
+    short_name: str,
+    name: str | None = None,
     registry_code: str | None = None,
 ) -> int:
     with conn.cursor() as cur:
@@ -51,61 +54,50 @@ def upsert_member(conn: psycopg.Connection, riigikogu_id: str, full_name: str) -
         cur.execute(
             """
             INSERT INTO members (riigikogu_id, full_name, slug)
-            VALUES (%s, %s, %s)
+            SELECT %s,%s,CASE WHEN EXISTS(
+              SELECT FROM members WHERE slug=%s AND riigikogu_id<>%s
+            ) THEN %s ELSE %s END
             ON CONFLICT (riigikogu_id) DO UPDATE
               SET full_name = EXCLUDED.full_name
             RETURNING id
             """,
-            (riigikogu_id, full_name, _slugify(full_name)),
+            (
+                riigikogu_id,
+                full_name,
+                _slugify(full_name),
+                riigikogu_id,
+                f"{_slugify(full_name)}-{riigikogu_id}",
+                _slugify(full_name),
+            ),
         )
         row = cur.fetchone()
         assert row is not None
         return row["id"]
 
 
-def set_member_faction(
-    conn: psycopg.Connection,
-    member_id: int,
-    party_id: int | None,
-    started_on: date,
-) -> None:
-    """Close any open faction term that disagrees, then open a new one if needed."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id, party_id FROM member_faction_terms "
-            "WHERE member_id = %s AND ended_on IS NULL",
-            (member_id,),
-        )
-        current = cur.fetchone()
-        if current and current["party_id"] == party_id:
-            return
-        if current:
-            cur.execute(
-                "UPDATE member_faction_terms SET ended_on = %s WHERE id = %s",
-                (started_on, current["id"]),
-            )
-        cur.execute(
-            "INSERT INTO member_faction_terms (member_id, party_id, started_on) "
-            "VALUES (%s, %s, %s)",
-            (member_id, party_id, started_on),
-        )
-
-
-def replace_erakond_terms(conn: psycopg.Connection, member_id: int) -> None:
+def replace_erakond_terms(conn: psycopg.Connection, member_id: int, term: int) -> None:
     """Delete a member's erakond terms (re-run from scratch each ingest)."""
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM member_erakond_terms WHERE member_id = %s", (member_id,))
+        cur.execute(
+            "DELETE FROM member_erakond_terms WHERE member_id = %s AND term_number=%s",
+            (member_id, term),
+        )
 
 
 def set_member_erakond(
-    conn: psycopg.Connection, *, member_id: int, party_id: int | None,
-    started_on: date | None, ended_on: date | None,
+    conn: psycopg.Connection,
+    *,
+    term: int,
+    member_id: int,
+    party_id: int | None,
+    started_on: date | None,
+    ended_on: date | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO member_erakond_terms (member_id, party_id, started_on, ended_on) "
-            "VALUES (%s, %s, %s, %s)",
-            (member_id, party_id, started_on, ended_on),
+            "INSERT INTO member_erakond_terms (term_number,member_id,party_id,started_on,ended_on) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (term, member_id, party_id, started_on, ended_on),
         )
 
 
@@ -142,8 +134,15 @@ def upsert_vote(
             RETURNING id
             """,
             (
-                riigikogu_uuid, voted_at, title, vote_type_slug, agenda_item,
-                yes_count, no_count, abstain_count, absent_count,
+                riigikogu_uuid,
+                voted_at,
+                title,
+                vote_type_slug,
+                agenda_item,
+                yes_count,
+                no_count,
+                abstain_count,
+                absent_count,
             ),
         )
         row = cur.fetchone()
@@ -154,14 +153,22 @@ def upsert_vote(
 def replace_ballots(
     conn: psycopg.Connection,
     vote_id: int,
-    rows: list[tuple[int, str]],
+    rows: list[tuple[int, str, int | None]],
 ) -> None:
-    """Replace a vote's ballots. `rows` is a list of (member_id, choice)."""
+    """Replace a vote's ballots. `rows` is a list of (member_id, choice, faction_id)."""
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM ballots WHERE vote_id = %s", (vote_id,))
-        cur.executemany(
-            "INSERT INTO ballots (vote_id, member_id, choice) VALUES (%s, %s, %s)",
-            [(vote_id, mid, choice) for mid, choice in rows],
+        cur.execute(
+            "DELETE FROM ballots WHERE vote_id=%s AND NOT (member_id=ANY(%s::int[]))",
+            (vote_id, [r[0] for r in rows]),
+        )
+        cur.execute(
+            """INSERT INTO ballots AS b(vote_id,member_id,choice,faction_id)
+               SELECT %s,* FROM unnest(%s::int[],%s::text[],%s::int[])
+               ON CONFLICT (vote_id,member_id) DO UPDATE SET
+                 choice=excluded.choice,faction_id=excluded.faction_id
+               WHERE (b.choice,b.faction_id) IS DISTINCT FROM
+                     (excluded.choice,excluded.faction_id)""",
+            (vote_id, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows]),
         )
 
 
@@ -220,8 +227,7 @@ def apply_migrations(conn: psycopg.Connection, migrations_dir: Path | None = Non
         version = path.name.split("_", 1)[0]
         conn.execute(_OUTER_TXN.sub("", path.read_text(encoding="utf-8")))
         conn.execute(
-            "INSERT INTO schema_migrations (version) VALUES (%s) "
-            "ON CONFLICT (version) DO NOTHING",
+            "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT (version) DO NOTHING",
             (version,),
         )
         conn.commit()
@@ -251,8 +257,13 @@ def upsert_term(conn: psycopg.Connection, number: int) -> int:
 
 
 def upsert_session(
-    conn: psycopg.Connection, *, term_id: int, number: int, type_code: str,
-    started_on: date, ended_on: date | None,
+    conn: psycopg.Connection,
+    *,
+    term_id: int,
+    number: int,
+    type_code: str,
+    started_on: date,
+    ended_on: date | None,
 ) -> int:
     with conn.cursor() as cur:
         cur.execute(
@@ -273,8 +284,13 @@ def upsert_session(
 
 
 def upsert_sitting(
-    conn: psycopg.Connection, *, riigikogu_uuid: str, title: str | None,
-    sitting_date: date, term_id: int | None, session_id: int | None,
+    conn: psycopg.Connection,
+    *,
+    riigikogu_uuid: str,
+    title: str | None,
+    sitting_date: date,
+    term_id: int | None,
+    session_id: int | None,
 ) -> int:
     with conn.cursor() as cur:
         cur.execute(
@@ -286,12 +302,14 @@ def upsert_sitting(
               sitting_date = LEAST(sittings.sitting_date, EXCLUDED.sitting_date),
               term_id = COALESCE(EXCLUDED.term_id, sittings.term_id),
               session_id = COALESCE(EXCLUDED.session_id, sittings.session_id)
+            WHERE sittings.term_id IS NULL OR sittings.term_id=EXCLUDED.term_id
             RETURNING id
             """,
             (riigikogu_uuid, title, sitting_date, term_id, session_id),
         )
         row = cur.fetchone()
-        assert row is not None
+        if not row:
+            raise ValueError(f"Existing sitting {riigikogu_uuid} conflicts with term")
         return row["id"]
 
 
@@ -315,19 +333,31 @@ def upsert_committee(
 
 
 def set_member_committee(
-    conn: psycopg.Connection, *, member_id: int, committee_id: int,
-    role_code: str | None, started_on: date | None, ended_on: date | None,
+    conn: psycopg.Connection,
+    *,
+    term: int,
+    member_id: int,
+    committee_id: int,
+    role_code: str | None,
+    started_on: date | None,
+    ended_on: date | None,
 ) -> None:
     with conn.cursor() as cur:
+        conflict = (
+            "(member_id, committee_id, started_on)"
+            if started_on
+            else "(term_number, member_id, committee_id) WHERE started_on IS NULL"
+        )
         cur.execute(
-            """
+            f"""
             INSERT INTO member_committee_terms
-              (member_id, committee_id, role_code, started_on, ended_on)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (member_id, committee_id, started_on) DO UPDATE SET
-              role_code = EXCLUDED.role_code, ended_on = EXCLUDED.ended_on
+              (term_number, member_id, committee_id, role_code, started_on, ended_on)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT {conflict} DO UPDATE SET
+              role_code = EXCLUDED.role_code, ended_on = EXCLUDED.ended_on,
+              term_number=EXCLUDED.term_number
             """,
-            (member_id, committee_id, role_code, started_on, ended_on),
+            (term, member_id, committee_id, role_code, started_on, ended_on),
         )
 
 
@@ -367,9 +397,18 @@ def enrich_member(conn: psycopg.Connection, member_id: int, f) -> None:
             WHERE id = %s
             """,
             (
-                f.date_of_birth, f.date_of_death, f.gender, f.email, f.phone,
-                f.seniority_days, f.mandate_started_on, f.photo_uuid,
-                f.photo_file_name, f.photo_url, f.board_role, member_id,
+                f.date_of_birth,
+                f.date_of_death,
+                f.gender,
+                f.email,
+                f.phone,
+                f.seniority_days,
+                f.mandate_started_on,
+                f.photo_uuid,
+                f.photo_file_name,
+                f.photo_url,
+                f.board_role,
+                member_id,
             ),
         )
 
@@ -395,23 +434,41 @@ def set_member_thumb(conn: psycopg.Connection, member_id: int, thumb_path: str) 
 
 
 def link_vote(
-    conn: psycopg.Connection, *, vote_id: int, sitting_id: int | None,
-    draft_uuid: str | None, draft_title: str | None, draft_mark: str | None,
-    document_title: str | None, required_majority: str,
+    conn: psycopg.Connection,
+    *,
+    vote_id: int,
+    sitting_id: int | None,
+    draft_uuid: str | None,
+    draft_title: str | None,
+    draft_mark: str | None,
+    document_title: str | None,
+    required_majority: str,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
             "UPDATE votes SET sitting_id = %s, draft_uuid = %s, "
             "draft_title = %s, draft_mark = %s, document_title = %s, "
             "required_majority = %s WHERE id = %s",
-            (sitting_id, draft_uuid, draft_title, draft_mark, document_title,
-             required_majority, vote_id),
+            (
+                sitting_id,
+                draft_uuid,
+                draft_title,
+                draft_mark,
+                document_title,
+                required_majority,
+                vote_id,
+            ),
         )
 
 
 def upsert_eurovoc_field(
-    conn: psycopg.Connection, *, efid: int, uuid: str, code: str | None,
-    text_et: str, text_en: str | None,
+    conn: psycopg.Connection,
+    *,
+    efid: int,
+    uuid: str,
+    code: str | None,
+    text_et: str,
+    text_en: str | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -427,8 +484,14 @@ def upsert_eurovoc_field(
 
 
 def upsert_eurovoc_microthes(
-    conn: psycopg.Connection, *, etid: int, uuid: str, code: str | None,
-    text_et: str, text_en: str | None, field_efid: int | None,
+    conn: psycopg.Connection,
+    *,
+    etid: int,
+    uuid: str,
+    code: str | None,
+    text_et: str,
+    text_en: str | None,
+    field_efid: int | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -445,8 +508,14 @@ def upsert_eurovoc_microthes(
 
 
 def upsert_eurovoc_descriptor(
-    conn: psycopg.Connection, *, edid: int, uuid: str | None, code: str | None,
-    text_et: str, text_en: str | None, microthesaurus_etid: int | None,
+    conn: psycopg.Connection,
+    *,
+    edid: int,
+    uuid: str | None,
+    code: str | None,
+    text_et: str,
+    text_en: str | None,
+    microthesaurus_etid: int | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -481,8 +550,12 @@ def distinct_draft_uuids(conn: psycopg.Connection) -> list[str]:
 
 
 def upsert_draft_outcome(
-    conn: psycopg.Connection, *, draft_uuid: str, stage: str | None,
-    status: str | None, accepted_on: date | None,
+    conn: psycopg.Connection,
+    *,
+    draft_uuid: str,
+    stage: str | None,
+    status: str | None,
+    accepted_on: date | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -497,38 +570,50 @@ def upsert_draft_outcome(
         )
 
 
-def member_name_to_id(conn: psycopg.Connection) -> dict[str, int]:
-    """Map every member's full name to its surrogate id (for verbatim speaker matching)."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, full_name FROM members")
-        return {r["full_name"]: r["id"] for r in cur.fetchall()}
+def member_name_to_id(conn: psycopg.Connection, term: int) -> dict[str, int]:
+    """Only unambiguous speaker names among MPs of this term."""
+    rows = conn.execute(
+        """SELECT full_name, min(id) AS id FROM members m
+           JOIN member_terms mt ON mt.member_id=m.id
+           WHERE mt.term_number=%s AND mt.confirmed GROUP BY full_name HAVING count(*)=1""",
+        (term,),
+    )
+    return {r["full_name"]: r["id"] for r in rows}
 
 
-def upsert_speeches(conn: psycopg.Connection, rows: list[tuple]) -> None:
-    """Bulk-upsert speech rows in one batched round-trip (executemany), not one per row.
-
-    Each tuple: (member_id, speech_key, speaker_uuid, spoken_at, sitting_date, sitting_type,
-    agenda_title, steno_link, text, lemmas) -- the final `lemmas` string is turned into the
-    `search` tsvector inline (the lemmas column itself was dropped in 0014). Remote per-row
-    inserts are latency-bound, so callers chunk and batch here (see cli._ingest_verbatims).
-    """
+def upsert_speeches(conn: psycopg.Connection, rows: list[tuple]) -> int:
+    """A no-lemma replay must neither erase a vector nor pair one with changed text."""
     if not rows:
-        return
+        return 0
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO member_speeches
-              (member_id, speech_key, speaker_uuid, spoken_at, sitting_date, sitting_type,
-               agenda_title, steno_link, text, search)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, to_tsvector('simple', %s))
+            INSERT INTO member_speeches AS old
+              (member_id,speech_key,speaker_uuid,spoken_at,sitting_date,sitting_type,
+               agenda_title,steno_link,text,lemma_text,term_number)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT (speech_key) DO UPDATE SET
               member_id=EXCLUDED.member_id, speaker_uuid=EXCLUDED.speaker_uuid,
               spoken_at=EXCLUDED.spoken_at, sitting_date=EXCLUDED.sitting_date,
               sitting_type=EXCLUDED.sitting_type, agenda_title=EXCLUDED.agenda_title,
-              steno_link=EXCLUDED.steno_link, text=EXCLUDED.text, search=EXCLUDED.search
+              steno_link=EXCLUDED.steno_link, term_number=EXCLUDED.term_number, text=EXCLUDED.text,
+              search=CASE WHEN old.text=EXCLUDED.text THEN old.search END,
+              lemma_text=CASE WHEN old.text=EXCLUDED.text AND old.search IS NOT NULL
+                              THEN NULL ELSE coalesce(EXCLUDED.lemma_text,old.lemma_text) END
+            WHERE (EXCLUDED.lemma_text IS NOT NULL OR old.text=EXCLUDED.text
+                   OR (old.lemma_text IS NULL AND old.search IS NULL))
+              AND ((old.member_id,old.speaker_uuid,old.spoken_at,old.sitting_date,
+                    old.sitting_type,old.agenda_title,old.steno_link,old.text,old.term_number)
+                IS DISTINCT FROM
+                   (EXCLUDED.member_id,EXCLUDED.speaker_uuid,EXCLUDED.spoken_at,
+                    EXCLUDED.sitting_date,EXCLUDED.sitting_type,EXCLUDED.agenda_title,
+                    EXCLUDED.steno_link,EXCLUDED.text,EXCLUDED.term_number)
+                OR (EXCLUDED.lemma_text IS NOT NULL AND old.search IS NULL
+                    AND old.lemma_text IS DISTINCT FROM EXCLUDED.lemma_text))
             """,
             rows,
         )
+        return cur.rowcount
 
 
 def update_speech_meta(conn: psycopg.Connection, rows: list[tuple]) -> None:
@@ -542,90 +627,6 @@ def update_speech_meta(conn: psycopg.Connection, rows: list[tuple]) -> None:
             "UPDATE member_speeches SET sitting_type=%s, agenda_title=%s, steno_link=%s "
             "WHERE speech_key=%s",
             rows,
-        )
-
-
-def member_name_dob_to_id(conn: psycopg.Connection) -> dict[tuple[str, str], int]:
-    """Map (normalized full name, ISO DOB) -> member id, for name+DOB external matching.
-
-    Uses election_parse.normalize_name (NFC + casefold + collapsed whitespace) so ALL-CAPS
-    election names match title-case member names.
-    """
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT id, full_name, date_of_birth FROM members WHERE date_of_birth IS NOT NULL"
-        )
-        return {
-            (normalize_name(r["full_name"]), r["date_of_birth"].isoformat()): r["id"]
-            for r in cur.fetchall()
-        }
-
-
-def member_unique_dob_to_id(conn: psycopg.Connection) -> dict[str, int]:
-    """Map ISO DOB -> member id, but ONLY for DOBs held by exactly one member.
-
-    A safe fallback for election rows whose name differs from ours (nickname / surname
-    change): a globally-unique DOB can't false-match. Ambiguous DOBs (shared birthdays) are
-    omitted, so they never produce a wrong link.
-    """
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT date_of_birth FROM members WHERE date_of_birth IS NOT NULL "
-            "GROUP BY date_of_birth HAVING count(*) = 1"
-        )
-        unique = {r["date_of_birth"].isoformat() for r in cur.fetchall()}
-        cur.execute(
-            "SELECT id, date_of_birth FROM members WHERE date_of_birth IS NOT NULL"
-        )
-        return {
-            r["date_of_birth"].isoformat(): r["id"]
-            for r in cur.fetchall()
-            if r["date_of_birth"].isoformat() in unique
-        }
-
-
-def upsert_election_result(
-    conn: psycopg.Connection, *, member_id: int, election_code: str, party_code: str | None,
-    district_number: int | None, personal_votes: int, quota: str | None,
-    elected: bool, mandate_type: str | None,
-) -> None:
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO member_election_results
-              (member_id, election_code, party_code, district_number,
-               personal_votes, quota, elected, mandate_type)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (member_id, election_code) DO UPDATE SET
-              party_code=EXCLUDED.party_code, district_number=EXCLUDED.district_number,
-              personal_votes=EXCLUDED.personal_votes, quota=EXCLUDED.quota,
-              elected=EXCLUDED.elected, mandate_type=EXCLUDED.mandate_type
-            """,
-            (member_id, election_code, party_code, district_number,
-             personal_votes, quota, elected, mandate_type),
-        )
-
-
-def upsert_election_candidate(
-    conn: psycopg.Connection, *, election_code: str, app_id: int, forename: str, surname: str,
-    party_code: str | None, district_number: int | None, personal_votes: int,
-    mandate_type: str | None,
-) -> None:
-    """An elected candidate who never took a seat (no members row). See 0017_election_candidates."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO election_candidates
-              (election_code, app_id, forename, surname, party_code, district_number,
-               personal_votes, mandate_type)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (election_code, app_id) DO UPDATE SET
-              forename=EXCLUDED.forename, surname=EXCLUDED.surname, party_code=EXCLUDED.party_code,
-              district_number=EXCLUDED.district_number, personal_votes=EXCLUDED.personal_votes,
-              mandate_type=EXCLUDED.mandate_type
-            """,
-            (election_code, app_id, forename, surname, party_code, district_number,
-             personal_votes, mandate_type),
         )
 
 
@@ -644,11 +645,20 @@ def member_norm_name_to_id(conn: psycopg.Connection) -> dict[str, int]:
             n = normalize_name(r["full_name"])
             counts[n] = counts.get(n, 0) + 1
             by_name[n] = r["id"]
-    return {n: mid for n, mid in by_name.items() if counts[n] == 1}
+    unique = {n: mid for n, mid in by_name.items() if counts[n] == 1}
+    # Same reviewed name change as the stenogram parser.
+    if "luisa värk" in unique and "luisa rõivas" not in counts:
+        unique["luisa rõivas"] = unique["luisa värk"]
+    return unique
 
 
 def upsert_member_expense(
-    conn: psycopg.Connection, *, member_id: int, year: int, limit_eur, spent_eur,
+    conn: psycopg.Connection,
+    *,
+    member_id: int,
+    year: int,
+    limit_eur,
+    spent_eur,
     breakdown: dict,
 ) -> None:
     from psycopg.types.json import Json
@@ -675,79 +685,87 @@ def member_id_by_riigikogu_id(conn: psycopg.Connection, riigikogu_id: str) -> in
 
 
 def upsert_speech_stats(
-    conn: psycopg.Connection, *, member_id: int, speeches: int, questions: int,
-    procedural: int, total: int, period_start: date | None, period_end: date | None,
+    conn: psycopg.Connection,
+    *,
+    term: int,
+    member_id: int,
+    speeches: int,
+    questions: int,
+    procedural: int,
+    total: int,
+    period_start: date | None,
+    period_end: date | None,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
             """
             INSERT INTO member_speech_stats
-              (member_id, speeches, questions, procedural, total,
+              (term_number, member_id, speeches, questions, procedural, total,
                period_start, period_end, fetched_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, now())
-            ON CONFLICT (member_id) DO UPDATE SET
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (term_number, member_id) DO UPDATE SET
               speeches=EXCLUDED.speeches, questions=EXCLUDED.questions,
               procedural=EXCLUDED.procedural, total=EXCLUDED.total,
               period_start=EXCLUDED.period_start, period_end=EXCLUDED.period_end,
               fetched_at=now()
             """,
-            (member_id, speeches, questions, procedural, total, period_start, period_end),
+            (term, member_id, speeches, questions, procedural, total, period_start, period_end),
         )
 
 
-def _lemma_counts(conn: psycopg.Connection, scope_kind: str) -> dict[int, dict[str, int]]:
-    """Per-scope lemma->count from member_speeches, for signature-word TF-IDF.
+def _lemma_counts(conn: psycopg.Connection, term: int) -> dict[str, dict[int, dict[str, int]]]:
+    """Build both member and dated party counts in one pass over the vectors.
 
-    The raw `lemmas` text column was dropped in 0014; lemma frequencies are read from the
-    `search` tsvector, whose 'simple'-config lexemes are the lemmas and whose position count
-    (array_length(positions,1)) is the occurrence count. scope_kind='member' groups by member;
-    'party' groups by each member's current party.
-
-    ponytail: tsvector caps stored positions per lexeme (~256), so counts for extremely frequent
-    lemmas are approximate -- fine for ranking distinctive words.
+    Each position represents one occurrence, up to PostgreSQL's per-lexeme
+    limit. GROUPING SETS avoids parsing the compact lemma stream twice.
     """
-    if scope_kind == "member":
-        sql = """
-            SELECT ms.member_id AS sid, u.lexeme AS lemma,
-                   sum(coalesce(array_length(u.positions, 1), 1))::int AS n
-              FROM member_speeches ms,
-                   unnest(ms.search) AS u(lexeme, positions, weights)
-             GROUP BY ms.member_id, u.lexeme
-        """
-    elif scope_kind == "party":
-        sql = """
-            SELECT mcp.party_id AS sid, u.lexeme AS lemma,
-                   sum(coalesce(array_length(u.positions, 1), 1))::int AS n
-              FROM member_speeches ms
-              JOIN member_current_party mcp ON mcp.member_id = ms.member_id,
-                   unnest(ms.search) AS u(lexeme, positions, weights)
-             WHERE mcp.party_id IS NOT NULL
-             GROUP BY mcp.party_id, u.lexeme
-        """
-    else:
-        raise ValueError(f"unknown scope_kind: {scope_kind}")
-    docs: dict[int, dict[str, int]] = {}
+    sql = """
+        SELECT CASE WHEN grouping(ms.member_id)=0 THEN 'member' ELSE 'party' END AS kind,
+               coalesce(ms.member_id,ms.party_id) AS sid, u.lexeme AS lemma,
+               sum(coalesce(array_length(u.positions, 1), 1))::int AS n
+          FROM attributed_speeches ms,
+               unnest(ms.search) AS u(lexeme, positions, weights)
+         WHERE ms.term_number=%s
+         GROUP BY GROUPING SETS ((ms.member_id,u.lexeme), (ms.party_id,u.lexeme))
+    """
+    docs: dict[str, dict[int, dict[str, int]]] = {"member": {}, "party": {}}
     with conn.cursor() as cur:
-        cur.execute(sql)
-        for r in cur.fetchall():
-            docs.setdefault(r["sid"], {})[r["lemma"]] = r["n"]
+        cur.execute(sql, (term,))
+        for r in cur:
+            if r["sid"] is not None:
+                docs[r["kind"]].setdefault(r["sid"], {})[r["lemma"]] = r["n"]
     return docs
 
 
 def replace_signature_terms(
-    conn: psycopg.Connection, rows: list[tuple[str, int, str, float, int]]
+    conn: psycopg.Connection, term: int, rows: list[tuple[str, int, str, float, int]]
 ) -> None:
     """Full-replace signature_terms. rows: (scope_kind, scope_id, lemma, score, rank)."""
     with conn.cursor() as cur:
-        cur.execute("TRUNCATE signature_terms")
+        cur.execute(
+            "SELECT scope_kind,scope_id,lemma,score,rank FROM signature_terms WHERE term_number=%s",
+            (term,),
+        )
+        current = {
+            (r["scope_kind"], r["scope_id"], r["lemma"], struct.pack("f", r["score"]), r["rank"])
+            for r in cur.fetchall()
+        }
+        # PostgreSQL REAL rounds the Python doubles to IEEE single precision.
+        rounded = {
+            (kind, sid, lemma, struct.pack("f", score), rank)
+            for kind, sid, lemma, score, rank in rows
+        }
+        if current == rounded:
+            return
+        cur.execute("DELETE FROM signature_terms WHERE term_number=%s", (term,))
         cur.executemany(
-            "INSERT INTO signature_terms (scope_kind, scope_id, lemma, score, rank)"
-            " VALUES (%s, %s, %s, %s, %s)",
-            rows,
+            "INSERT INTO signature_terms (term_number, scope_kind, scope_id, lemma, score, rank)"
+            " VALUES (%s, %s, %s, %s, %s, %s)",
+            [(term, *row) for row in rows],
         )
 
 
-def _member_name_lemmas(conn: psycopg.Connection) -> frozenset[str]:
+def _member_name_lemmas(conn: psycopg.Connection, term: int) -> frozenset[str]:
     """Lowercased name tokens of every known member (whole hyphenated names + their parts).
 
     Signature words that are colleagues' names (a speaker addressing/quoting another member)
@@ -758,33 +776,28 @@ def _member_name_lemmas(conn: psycopg.Connection) -> frozenset[str]:
     that are common nouns (Tamm, Kokk...) as collateral -- acceptable for a top-25 ranking.
     """
     with conn.cursor() as cur:
-        cur.execute("SELECT full_name FROM members")
+        cur.execute(
+            "SELECT full_name FROM members JOIN member_terms ON member_id=id WHERE term_number=%s",
+            (term,),
+        )
         names = [r["full_name"].lower() for r in cur.fetchall()]
     toks = {tok for n in names for tok in re.split(r"[\s-]+", n) + n.split() if tok}
     return frozenset(toks | {tok + v for tok in toks for v in "aeiu"})
 
 
-def refresh_signatures(conn: psycopg.Connection, top_n: int = 25) -> int:
-    """Recompute signature_terms for member + party scopes from member_speeches. Returns row count.
-
-    Safe to call when signature_terms doesn't exist yet (pre-migration): it no-ops with a notice.
-    """
+def refresh_signatures(conn: psycopg.Connection, term: int | None = None, top_n: int = 25) -> int:
+    """Refresh each term independently, preserving the archived rankings."""
     from parteidistsipliin_scraper.signature import compute_from_counts
 
-    with conn.cursor() as cur:
-        cur.execute("SELECT to_regclass('signature_terms') IS NOT NULL AS present")
-        row = cur.fetchone()
-        if not row or not row["present"]:
-            return 0
-
-    name_lemmas = _member_name_lemmas(conn)
+    if term is None:
+        numbers = conn.execute("SELECT DISTINCT term_number FROM member_speeches").fetchall()
+        return sum(refresh_signatures(conn, r["term_number"], top_n) for r in numbers)
+    name_lemmas = _member_name_lemmas(conn, term)
     rows: list[tuple[str, int, str, float, int]] = []
-    for kind in ("member", "party"):
-        for sid, lemma, score, rank in compute_from_counts(
-            _lemma_counts(conn, kind), top_n, exclude=name_lemmas
-        ):
+    for kind, docs in _lemma_counts(conn, term).items():
+        for sid, lemma, score, rank in compute_from_counts(docs, top_n, exclude=name_lemmas):
             rows.append((kind, sid, lemma, score, rank))
-    replace_signature_terms(conn, rows)
+    replace_signature_terms(conn, term, rows)
     return len(rows)
 
 
@@ -808,13 +821,13 @@ def write_member_profile(
     p,
     *,
     profession_tag: str | None,
-    hobbies: list[tuple[str, str]],     # (raw, hobby_tag)
+    hobbies: list[tuple[str, str]],  # (raw, hobby_tag)
     universities: list[str],
     coords: tuple[float, float] | None,
 ) -> None:
     """Upsert a member's profile row + replace its child rows (hobbies, universities, languages,
     honours, caucuses) from parsed ProfileData `p`."""
-    lat, lon = (coords if coords else (None, None))
+    lat, lon = coords if coords else (None, None)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -829,15 +842,31 @@ def write_member_profile(
               profession_tag=EXCLUDED.profession_tag, education_raw=EXCLUDED.education_raw,
               scraped_at=now()
             """,
-            (member_id, p.birthplace_town, lat, lon, p.children_count,
-             p.family_status_raw, profession_tag, p.education_raw),
+            (
+                member_id,
+                p.birthplace_town,
+                lat,
+                lon,
+                p.children_count,
+                p.family_status_raw,
+                profession_tag,
+                p.education_raw,
+            ),
         )
     _replace_child(conn, "member_hobbies", "raw, hobby_tag", member_id, hobbies)
     _replace_child(
         conn, "member_universities", "university", member_id, [(u,) for u in universities]
     )
-    caucuses = (
-        [("friendship", g) for g in p.friendship_groups]
-        + [("cause", g) for g in p.cause_groups]
-    )
-    _replace_child(conn, "member_caucuses", "kind, name", member_id, caucuses)
+    caucuses = [("friendship", g) for g in p.friendship_groups] + [
+        ("cause", g) for g in p.cause_groups
+    ]
+    with conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM member_caucuses WHERE member_id=%s AND term_number=selected_term()",
+            (member_id,),
+        )
+        cur.executemany(
+            "INSERT INTO member_caucuses(term_number,member_id,kind,name)"
+            " VALUES (selected_term(),%s,%s,%s)",
+            [(member_id, *row) for row in caucuses],
+        )

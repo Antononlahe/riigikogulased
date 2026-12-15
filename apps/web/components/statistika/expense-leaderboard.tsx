@@ -2,7 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { MemberAvatar } from "@/components/member-avatar";
 import { PartyBadge } from "@/components/party-badge";
 import { ScrollableTable } from "@/components/ui/scrollable-table";
@@ -78,6 +78,7 @@ export function ExpenseLeaderboard({ rows }: { rows: ExpenseLeaderRow[] }) {
   return (
     <div>
       <PartyFilterBar
+        rows={rows}
         party={party}
         onParty={setParty}
         showFormer={showFormer}

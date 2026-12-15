@@ -20,7 +20,7 @@ import {
   type FactionTally,
   type BillOutcome,
 } from "@/lib/member-detail";
-import { PARTY_ORDER } from "@/lib/party";
+import { presentParties } from "@/lib/party";
 import { scrollIntoViewSmooth } from "@/lib/scroll";
 import { PartyBadge } from "@/components/party-badge";
 import { Button } from "@/components/ui/button";
@@ -301,7 +301,7 @@ function ResultPanel({
     abstain: t("choiceShort.abstain"),
     absent: t("tallyAbsent"),
   };
-  const ordered = PARTY_ORDER.map((s) => result.factions.find((f) => f.party === s)).filter(
+  const ordered = presentParties(result.factions.map(f => f.party)).map((s) => result.factions.find((f) => f.party === s)).filter(
     (f): f is FactionTally => Boolean(f),
   );
   return (

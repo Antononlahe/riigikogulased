@@ -1,5 +1,5 @@
 import { getTranslations } from "next-intl/server";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { ExpenseLeaderboard } from "./expense-leaderboard";
 import { getExpenseLeaderboard, getExpenseYears } from "@/lib/expenses-queries";
 

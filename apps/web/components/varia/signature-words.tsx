@@ -1,10 +1,12 @@
 "use client";
 
+import { browserTerm } from "@/lib/term";
+
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
-import { partyToken, PARTY_ORDER, isKnownParty, type PartyShort } from "@/lib/party";
+import { partyToken, PARTY_ORDER, presentParties } from "@/lib/party";
 import { HL_START, HL_END, type SpeechHit } from "@/lib/speech-search";
 import type { PartyWords, MemberWord } from "@/lib/varia";
 import { scrollIntoViewSmooth } from "@/lib/scroll";
@@ -103,9 +105,7 @@ export function SignatureWords({ parties, memberWords }: { parties: PartyWords[]
     const i = PARTY_ORDER.indexOf(p.partyShortName as never);
     return i === -1 ? 99 : i;
   };
-  // ERK (single-member party) is too small for a meaningful signature -- drop it and any other
-  // non-fraktsioon scope from the party cards.
-  const sorted = [...parties].filter((p) => isKnownParty(p.partyShortName)).sort((a, b) => order(a) - order(b));
+  const sorted = [...parties].sort((a, b) => order(a) - order(b));
 
   async function pick(party: string, lemma: string) {
     if (sel?.party === party && sel?.lemma === lemma) {
@@ -113,7 +113,7 @@ export function SignatureWords({ parties, memberWords }: { parties: PartyWords[]
     }
     setSel({ party, lemma }); setHits(null);
     try {
-      const res = await fetch(`/api/speeches?party=${encodeURIComponent(party)}&q=${encodeURIComponent(lemma)}&limit=12`);
+      const res = await fetch(browserTerm(`/api/speeches?party=${encodeURIComponent(party)}&q=${encodeURIComponent(lemma)}&limit=12`));
       const data = await res.json();
       setHits(data.hits ?? []);
     } catch {
@@ -210,7 +210,7 @@ const MEMBER_WORDS_PREVIEW = 24;
 function MemberSignatureWords({ rows }: { rows: MemberWord[] }) {
   const t = useTranslations("varia");
   const [all, setAll] = useState(false);
-  const [pfilter, setPfilter] = useState<PartyShort | null>(null);
+  const [pfilter, setPfilter] = useState<string | null>(null);
   const [sel, setSel] = useState<{ r: MemberWord; lemma: string } | null>(null);
   const [hits, setHits] = useState<SpeechHit[] | null>(null);
   // The member grid is long once expanded, so the drill-down that renders below it can land
@@ -231,7 +231,6 @@ function MemberSignatureWords({ rows }: { rows: MemberWord[] }) {
 
   if (rows.length === 0) return null;
   // Party filter pills: fraktsioons present in the data are clickable; the rest show "-" (disabled).
-  // ERK (single member) isn't in PARTY_ORDER, so it never gets a pill.
   const present = new Set(rows.map((r) => r.party).filter(Boolean));
   const filteredRows = pfilter ? rows.filter((r) => r.party === pfilter) : rows;
   const shown = all ? filteredRows : filteredRows.slice(0, MEMBER_WORDS_PREVIEW);
@@ -243,7 +242,7 @@ function MemberSignatureWords({ rows }: { rows: MemberWord[] }) {
     }
     setSel({ r, lemma }); setHits(null);
     try {
-      const res = await fetch(`/api/speeches?memberId=${r.memberId}&q=${encodeURIComponent(lemma)}&limit=12`);
+      const res = await fetch(browserTerm(`/api/speeches?memberId=${r.memberId}&q=${encodeURIComponent(lemma)}&limit=12`));
       const data = await res.json();
       setHits(data.hits ?? []);
     } catch {
@@ -256,7 +255,7 @@ function MemberSignatureWords({ rows }: { rows: MemberWord[] }) {
       <h2 className="font-serif text-xl font-bold tracking-tight">{t("memberWordsH")}</h2>
       <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{t("memberWordsSub")}</p>
       <div ref={filterRef} className="mt-3 flex scroll-mt-20 flex-wrap items-center gap-2">
-        {PARTY_ORDER.map((p) => {
+        {presentParties(present).map((p) => {
           const has = present.has(p);
           const active = pfilter === p;
           return (

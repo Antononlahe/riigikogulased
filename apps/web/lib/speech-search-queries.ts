@@ -41,14 +41,14 @@ export async function searchSpeeches(
     page AS (
       SELECT ms.speech_key, ms.spoken_at, ms.sitting_date, ms.sitting_type,
              ms.agenda_title, ms.steno_link, ms.text,
-             m.full_name, m.slug, mcp.party_short_name,
+             m.full_name, m.slug, ms.party_short_name,
              count(*) OVER ()::int AS total
-      FROM member_speeches ms
+      FROM attributed_speeches ms
       CROSS JOIN ql
-      JOIN members m ON m.id = ms.member_id
-      LEFT JOIN member_current_party mcp ON mcp.member_id = ms.member_id
-      WHERE ($6::int IS NULL OR ms.member_id = $6)
-        AND ($7::text IS NULL OR mcp.party_short_name = $7)
+      JOIN web_members m ON m.id = ms.member_id
+      WHERE ms.term_number=selected_term()
+        AND ($6::int IS NULL OR ms.member_id = $6)
+        AND ($7::text IS NULL OR ms.party_short_name = $7)
         AND ((NOT $9 AND ms.search @@ ql.q) OR ms.text ~* $2)
       ORDER BY ms.spoken_at DESC NULLS LAST, ms.speech_key
       LIMIT $3 OFFSET $8

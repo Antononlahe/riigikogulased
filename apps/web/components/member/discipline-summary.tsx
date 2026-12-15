@@ -18,7 +18,7 @@ export function DisciplineSummary({
   avgDiscipline?: number | null;
 }) {
   const t = useTranslations("memberDetail");
-  const score = counted > 0 ? aligned / counted : null;
+  const score = counted >= 20 ? aligned / counted : null;
   return (
     <section className="flex flex-wrap items-center gap-6">
       <div className="min-w-40">

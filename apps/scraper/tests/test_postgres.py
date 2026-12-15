@@ -1,0 +1,231 @@
+"""Integration suite. Uses only an explicitly selected, disposable *_test database."""
+
+import os
+from dataclasses import replace
+from datetime import date, timedelta
+from uuid import uuid4
+
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+
+from parteidistsipliin_scraper import cli, db, elections, terms
+from parteidistsipliin_scraper.api_cache import ApiVoteCache
+from parteidistsipliin_scraper.api_models import PlenaryMember, Voting
+from parteidistsipliin_scraper.election_cache import ElectionCache
+from parteidistsipliin_scraper.writer import WriteContext, write_member, write_voting
+from tests.test_api_cache import _raw
+
+
+@pytest.fixture(scope="module")
+def database():
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    with psycopg.connect(url, row_factory=dict_row) as conn:
+        assert conn.info.dbname.endswith("_test")
+        db.apply_migrations(conn)
+        assert not db.apply_migrations(conn)
+        assert conn.execute("SELECT count(*) n FROM members").fetchone()["n"] == 0
+        yield conn
+
+
+@pytest.fixture
+def conn(database):
+    with database.transaction(force_rollback=True):
+        yield database
+
+
+def voting(day, term, party="Eesti Reformierakonna fraktsioon", decision="POOLT"):
+    raw = _raw(str(uuid4()), day + "T10:00:00")
+    raw["membership"] = term
+    raw["sitting"] = {"uuid": str(uuid4())}
+    raw["voters"][0]["decision"]["code"] = decision
+    raw["voters"][0]["faction"]["name"] = party
+    return raw
+
+
+def member(number, start):
+    return PlenaryMember.model_validate(
+        dict(
+            uuid="m-1",
+            fullName="A",
+            plenaryMembership=dict(membershipNumber=number, startDate=start),
+        )
+    )
+
+
+def test_late_vote_and_shared_eligibility(conn):
+    ctx = WriteContext()
+    later = voting("2024-06-11", 15, "Uus fraktsioon", "EI_HAALETANUD")
+    earlier = voting("2024-06-01", 15)
+    roll = voting("2024-06-12", 15, "Uus fraktsioon", "PUUDUB")
+    agenda = voting("2024-06-13", 15, "Uus fraktsioon", "PUUDUB")
+    roll["description"] = "Kohaloleku kontroll"
+    agenda["description"] = "Päevakorra kinnitamine"
+    absent = voting("2024-06-14", 15, "Uus fraktsioon", "PUUDUB")
+    for raw in [later, earlier, roll, agenda, absent, earlier]:
+        write_voting(conn, Voting.model_validate(raw), ctx)
+    terms.refresh_faction_history(conn)
+    assert conn.execute("SELECT count(*) n FROM ballots").fetchone()["n"] == 5
+    for table in ("member_attendance", "faction_attendance"):
+        totals = conn.execute(
+            f"SELECT sum(present_ballots) p,sum(total_ballots) n FROM {table}"
+        ).fetchone()
+        assert (totals["p"], totals["n"]) == (2, 3)
+    history = conn.execute(
+        "SELECT started_on,ended_on FROM web_faction_terms ORDER BY started_on"
+    ).fetchall()
+    assert len(history) == 2 and history[0]["ended_on"] == date(2024, 6, 11)
+    assert history[1]["ended_on"] is None
+    with pytest.raises(ValueError, match="two terms"):
+        write_voting(conn, Voting.model_validate({**earlier, "membership": 16}), ctx)
+
+
+async def test_cached_missing_vote_replayed_once(conn, tmp_path):
+    payload = voting("2024-01-03", 15)
+
+    class Client:
+        async def get_json(self, url, params):
+            assert url == "/api/votings"
+            return [{**payload["sitting"], "membership": 15, "votings": [payload]}]
+
+    cache = ApiVoteCache(tmp_path)
+    cache.append_voting(payload)
+    day = date(2024, 1, 3)
+    for count in (1, 0):
+        assert await cli._scrape_into(Client(), conn, day, day, cache, WriteContext()) == count
+    terms.mark_complete(conn, "votes", day)
+    assert terms.overlap_start(conn, "votes", day + timedelta(days=8)) == date(2024, 1, 1)
+
+
+def test_separate_term_stats_and_service(conn):
+    ctx = WriteContext(roster_number=15)
+    write_member(conn, member(15, "2023-04-01"), ctx)
+    write_voting(conn, Voting.model_validate(voting("2023-04-15", 15)), ctx)
+    ctx.roster_number = 16
+    write_member(conn, member(16, "2027-04-02"), ctx)
+    terms.finish_roster(conn, 16, [], date(2027, 5, 1))
+    write_member(conn, member(16, "2027-06-02"), ctx)
+    terms.refresh_faction_history(conn)
+    assert conn.execute("SELECT count(*) n FROM service_periods").fetchone()["n"] == 3
+    assert conn.execute("SELECT count(*) n FROM members").fetchone()["n"] == 1
+    conn.execute(
+        "UPDATE riigikogu_terms SET published=true,declared_on='2027-04-02' WHERE number=16"
+    )
+    mid = ctx.member_id_by_uuid["m-1"]
+    for number in [15, 16]:
+        db.upsert_speech_stats(
+            conn,
+            term=number,
+            member_id=mid,
+            speeches=number,
+            questions=0,
+            procedural=0,
+            total=number,
+            period_start=date(2027, 4, 2),
+            period_end=None,
+        )
+        db.replace_signature_terms(conn, number, [("member", mid, "test", 1.0, 1)])
+    conn.execute("SET LOCAL rk.term='16'")
+    assert conn.execute("SELECT count(*) n FROM web_votes").fetchone()["n"] == 0
+    assert conn.execute("SELECT counted_votes n FROM member_discipline").fetchone()["n"] == 0
+    assert conn.execute("SELECT total FROM web_speech_stats").fetchone()["total"] == 16
+    assert conn.execute("SELECT count(*) n FROM web_signature_terms").fetchone()["n"] == 1
+    write_voting(conn, Voting.model_validate(voting("2027-06-03", 16)), ctx)
+    assert conn.execute("SELECT term_number FROM web_votes").fetchone()["term_number"] == 16
+    conn.execute("SET LOCAL rk.term='15'")
+    assert conn.execute("SELECT total FROM web_speech_stats").fetchone()["total"] == 15
+    assert conn.execute("SELECT term_number FROM web_votes").fetchone()["term_number"] == 15
+    with pytest.raises(ValueError, match="conflicts"):
+        cli._ingest_verbatims(conn, [{"date": "2024-04-01", "membership": 16}], no_lemma=True)
+
+
+def test_search_replay_preserves_positions(conn):
+    mid = db.upsert_member(conn, "abc", "MP")
+    row = (
+        mid,
+        "k",
+        None,
+        None,
+        date(2024, 1, 2),
+        None,
+        None,
+        None,
+        "Koolid ja koolid",
+        "kool ja kool",
+        15,
+    )
+    assert db.upsert_speeches(conn, [row]) == 1
+    assert db.upsert_speeches(conn, [row]) == 0
+    for legacy in (False, True):
+        if legacy:
+            conn.execute(
+                "UPDATE member_speeches SET search=to_tsvector('simple',lemma_text),lemma_text=NULL"
+            )
+        assert db.upsert_speeches(conn, [(*row[:-2], None, 15)]) == 0
+        assert db.upsert_speeches(conn, [(*row[:-3], "changed", None, 15)]) == 0
+        assert (
+            conn.execute("""SELECT count(*) n FROM web_speeches
+                 WHERE search @@ phraseto_tsquery('simple','kool ja kool')""").fetchone()["n"]
+            == 1
+        )
+        assert db._lemma_counts(conn, 15)["member"][mid]["kool"] == 2
+    count = conn.execute("""SELECT count(*) n FROM pg_indexes WHERE tablename='member_speeches'
+                           AND indexdef LIKE '%gin_trgm_ops%'""").fetchone()
+    assert count["n"] == 1
+
+
+def test_atomic_election_transition_and_late_match(conn, monkeypatch):
+    cache = ElectionCache()
+    c, r = [
+        cache.read("RK_2023", name).replace("RK_2023", "RK_2027")
+        for name in ("ELECTION_CANDIDATES", "RESULTS")
+    ]
+    first = elections.read_release("RK_2027", c, None)
+    assert elections.publish(conn, first) == 968
+    assert conn.execute("SELECT count(personal_votes) n FROM candidacies").fetchone()["n"] == 0
+    with pytest.raises(ValueError, match="erase"):
+        elections.publish(conn, replace(first, people=[]))
+    partial = r.replace(
+        ">405</confirmedPollingStationsCount>", ">1</confirmedPollingStationsCount>"
+    )
+    partial = partial.replace("19:09:27", "19:09:26")
+    elections.publish(conn, elections.read_release("RK_2027", c, partial))
+    monkeypatch.setattr(terms, "today", lambda: date(2027, 4, 2))
+    with pytest.raises(ValueError, match="101 elected"):
+        elections.activate(conn, "RK_2027", date(2027, 4, 1), 16, 101)
+    release = elections.read_release("RK_2027", c, r)
+    assert elections.publish(conn, release) == 968
+    assert elections.publish(conn, release) == 0
+    with pytest.raises(ValueError, match="stale"):
+        elections.publish(conn, first)
+    assert conn.execute("SELECT selected_term() n").fetchone()["n"] == 15
+    winner = next(p for p in release.people if release.results[p.registration].elected)
+    mid = db.upsert_member(conn, "new-person", "Different name")
+    conn.execute("UPDATE members SET date_of_birth=%s WHERE id=%s", (winner.dob, mid))
+    assert elections.publish(conn, release) == 0  # birthday alone cannot make a link
+    conn.execute("INSERT INTO candidate_links VALUES ('RK_2027',%s,'new-person')", (winner.app_id,))
+    elections.publish(conn, release)
+    for day, n in [(date(2027, 3, 7), 101), (date(2027, 4, 3), 101), (date(2027, 4, 1), 100)]:
+        with pytest.raises(ValueError):
+            elections.activate(conn, "RK_2027", day, 16, n)
+    elections.activate(conn, "RK_2027", date(2027, 4, 1), 16, 101)
+    assert conn.execute("SELECT selected_term() n").fetchone()["n"] == 16
+    assert conn.execute("SELECT count(*) n FROM web_election_results").fetchone()["n"] == 0
+    conn.execute("INSERT INTO member_terms VALUES (16,%s,true,true)", (mid,))
+    assert conn.execute("SELECT count(*) n FROM web_election_results").fetchone()["n"] == 1
+    assert conn.execute("SELECT count(*) n FROM candidacies").fetchone()["n"] == 968
+    assert conn.execute("SELECT count(*) n FROM web_members").fetchone()["n"] == 1
+
+
+def test_signature_refresh_skips_unchanged_real_scores(conn):
+    data = [("member", 1, "sõna", 378.1624, 1)]
+    db.replace_signature_terms(conn, 15, data)
+
+    def version():
+        return conn.execute("SELECT ctid FROM signature_terms").fetchone()
+
+    before = version()
+    db.replace_signature_terms(conn, 15, data)
+    assert version() == before

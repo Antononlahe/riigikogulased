@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from parteidistsipliin_scraper.election_parse import (
     normalize_name,
     parse_dob_map,
@@ -33,14 +35,16 @@ RESULTS_XML = """<?xml version="1.0" encoding="UTF-8"?>
           </candidate>
         </candidates>
       </party>
+      <independentCandidates>
+        <candidates>
+          <candidate>
+            <applicationId>30</applicationId><forename>MART</forename><surname>MARK</surname>
+            <elected>true</elected><votes>900</votes><districtNumber>2</districtNumber>
+            <mandateType>PERSONAL</mandateType><quota>1.14</quota>
+          </candidate>
+        </candidates>
+      </independentCandidates>
     </votesAndMandates>
-    <independentCandidates>
-      <independentCandidate>
-        <applicationId>30</applicationId><forename>MART</forename><surname>MARK</surname>
-        <elected>true</elected><votes>900</votes><districtNumber>2</districtNumber>
-        <mandateType>COMPENSATION</mandateType><quota>0.14</quota>
-      </independentCandidate>
-    </independentCandidates>
   </electionResult>
   <electionResult>
     <ehakCode>0001</ehakCode>
@@ -80,3 +84,19 @@ def test_parse_election_all_candidates_national_block():
 
 def test_normalize_name_casefold_and_whitespace():
     assert normalize_name("  KAJA   KALLAS ") == normalize_name("Kaja Kallas") == "kaja kallas"
+
+
+def test_rk_2023_national_totals_include_independents():
+    archive = Path(__file__).resolve().parents[1] / "cache" / "election" / "RK_2023"
+    rows = parse_election(
+        (archive / "RESULTS.xml").read_text(encoding="utf-8"),
+        (archive / "ELECTION_CANDIDATES.xml").read_text(encoding="utf-8"),
+    )
+    by_id = {r.app_id for r in rows}
+    assert None not in by_id
+    assert len(rows) == len(by_id) == 968
+    assert sum(r.personal_votes for r in rows) == 610_299
+    assert sum(r.elected for r in rows) == 101
+    independents = [r for r in rows if r.party_code is None]
+    assert len(independents) == 10
+    assert sum(r.personal_votes for r in independents) == 5_888

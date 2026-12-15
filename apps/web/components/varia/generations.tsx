@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
 import { MemberAvatar } from "@/components/member-avatar";
-import { PARTY_ORDER, type PartyShort } from "@/lib/party";
+import { presentParties } from "@/lib/party";
 import { generationOf, GENERATIONS, type GenRow, type Generation } from "@/lib/varia";
 
 // One shared, perceptually-uniform scale for the cohorts (viridis, colourblind-safe). Youngest
@@ -29,14 +29,14 @@ const COHORT_LABEL: Record<Generation, string> = {
 };
 
 type Person = { fullName: string; slug: string; photoThumbPath: string | null; age: number };
-type PartyAgg = { party: PartyShort | null; count: number; avgAge: number; cohorts: Record<Generation, Person[]> };
+type PartyAgg = { party: string | null; count: number; avgAge: number; cohorts: Record<Generation, Person[]> };
 
 function emptyCohorts(): Record<Generation, Person[]> {
   return { "95+": [], "85-94": [], "75-84": [], "65-74": [], "55-64": [], "-54": [] };
 }
 
 // A segment (one party x one cohort) keyed for the open-set. "~" = the no-party bucket.
-const segKey = (party: PartyShort | null, g: Generation) => `${party ?? "~"}|${g}`;
+const segKey = (party: string | null, g: Generation) => `${party ?? "~"}|${g}`;
 
 export function Generations({ rows }: { rows: GenRow[] }) {
   const t = useTranslations("varia");
@@ -45,13 +45,13 @@ export function Generations({ rows }: { rows: GenRow[] }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 
   const { byParty, youngest, oldest, avgAge } = useMemo(() => {
-    const map = new Map<PartyShort | null, PartyAgg>();
-    for (const p of PARTY_ORDER) map.set(p, { party: p, count: 0, avgAge: 0, cohorts: emptyCohorts() });
+    const map = new Map<string | null, PartyAgg>();
+    for (const p of presentParties(rows.map(r => r.partyShortName))) map.set(p, { party: p, count: 0, avgAge: 0, cohorts: emptyCohorts() });
     map.set(null, { party: null, count: 0, avgAge: 0, cohorts: emptyCohorts() });
     let ageSum = 0;
     for (const r of rows) {
       ageSum += r.age;
-      const key = (r.partyShortName as PartyShort | null) ?? null;
+      const key = (r.partyShortName as string | null) ?? null;
       const agg = map.get(key);
       if (!agg) continue;
       agg.count += 1;

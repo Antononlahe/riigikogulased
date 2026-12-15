@@ -77,9 +77,9 @@ _SECONDARY = re.compile(r"keskkool|gümnaasium", re.IGNORECASE)
 
 def _institution_name(segment: str) -> str:
     """Reduce an education segment to just the institution name by cutting at the first top-level
-    comma or 4-digit year -- whichever comes first -- dropping the graduation year and field of
+    comma or 4-digit year -- whichever comes first -- dropping the year and field of
     study. Commas inside parentheses don't count, so a parenthesised location stays whole:
-    'Rootsi Kaitseakadeemia (Försvarshögskolan, Stockholm) 1999' -> '...(Försvarshögskolan, Stockholm)',
+    'Rootsi Kaitseakadeemia (Försvarshögskolan, Stockholm) 1999' keeps the location,
     while 'Jyväskylä Ülikool, filosoofiadoktor 2010' -> 'Jyväskylä Ülikool'."""
     depth = 0
     for i, ch in enumerate(segment):
@@ -93,8 +93,8 @@ def _institution_name(segment: str) -> str:
 
 
 def higher_ed_institutions(education_raw: str | None) -> list[str]:
-    """Higher-education institutions named in an education string, deduped, first-seen order. The
-    eight best-known Estonian universities are canonicalised (Soviet-era + short-form aliases merged)
+    """Higher-education institutions named in an education string, in first-seen order. The eight
+    best-known Estonian universities are canonicalised (Soviet-era + short-form aliases merged)
     via UNIVERSITIES; any OTHER institution carrying a higher-ed keyword (private, foreign, military
     academies) is kept under its cleaned name rather than dropped. No higher-ed keyword -> empty,
     which is what marks a member as "no higher education"."""

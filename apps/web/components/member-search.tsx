@@ -1,5 +1,7 @@
 "use client";
 
+import { browserTerm } from "@/lib/term";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@/i18n/routing";
 import { PartyBadge } from "@/components/party-badge";
@@ -50,7 +52,7 @@ export function MemberSearch({
     const id = ++reqId.current;
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/speeches?q=${encodeURIComponent(term)}&limit=${MAX_SPEECHES}`);
+        const res = await fetch(browserTerm(`/api/speeches?q=${encodeURIComponent(term)}&limit=${MAX_SPEECHES}`));
         const data = (await res.json()) as { hits: SpeechHit[] };
         if (id === reqId.current) setSpeechHits(data.hits ?? []);
       } catch {
@@ -83,13 +85,13 @@ export function MemberSearch({
   const pick = (e: Entry) => {
     if (e.kind === "member") {
       close();
-      router.push(`/saadik/${e.m.slug}`);
+      router.push(browserTerm(`/saadik/${e.m.slug}`));
     } else {
       // Speech hits and "all results" both land on the site search page pre-filled with the
       // query -- bouncing straight to the external stenogram from here was disorienting.
       const term = q.trim();
       close();
-      router.push(`/statistika/sonavotud?q=${encodeURIComponent(term)}`);
+      router.push(browserTerm(`/statistika/sonavotud?q=${encodeURIComponent(term)}`));
     }
   };
 

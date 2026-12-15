@@ -17,9 +17,9 @@ const sourceSerif = Source_Serif_4({
   display: "swap",
 });
 
-export function generateStaticParams() {
-  return routing.locales.map((locale) => ({ locale }));
-}
+// Each visitor can select an archived term. The database read cache, keyed
+// by term, is shared across requests. Full HTML must reflect this request.
+export const dynamic = "force-dynamic";
 
 export async function generateMetadata({
   params,

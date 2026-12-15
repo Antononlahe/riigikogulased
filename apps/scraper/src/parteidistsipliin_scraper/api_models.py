@@ -92,6 +92,7 @@ class Voting(_Api):
     """One individual voting (the `/api/votings/{uuid}` payload)."""
 
     uuid: str
+    membership: int | None = None  # list endpoint, archived with vote details
     votingNumber: int | None = None
     type: CodeValue
     description: str

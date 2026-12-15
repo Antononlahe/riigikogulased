@@ -15,7 +15,8 @@ export type MemberDisciplineRow = {
   disciplineScore: number | null;
   // Share of the member's ballots where they were present (choice <> 'absent'); null if none.
   attendance: number | null;
-  // Abbreviated 2023 election result for the homepage (full card is on the member page).
+  confirmed?: boolean;
+  // Abbreviated election result for the homepage (full card is on the member page).
   // null fields = no recorded election result (e.g. a former MP predating the ingest).
   electionVotes: number | null;
   mandateType: "PERSONAL" | "DISTRICT" | "COMPENSATION" | null;
@@ -33,32 +34,24 @@ export async function getMemberDiscipline(): Promise<MemberDisciplineRow[]> {
       m.photo_thumb_path   AS "photoThumbPath",
       COALESCE(mcp.in_faction, false) AS "inFaction",
       m.active             AS "active",
-      md.counted_votes  AS "countedVotes",
-      md.defections,
-      CASE WHEN md.counted_votes > 0
+      md.counted_votes::int AS "countedVotes",
+      md.defections::int AS defections,
+      CASE WHEN md.counted_votes >= 20
            THEN md.aligned_votes::float / md.counted_votes
            ELSE NULL END AS "disciplineScore",
       CASE WHEN ma.total_ballots > 0
            THEN ma.present_ballots::float / ma.total_ballots
            ELSE NULL END AS "attendance",
+      m.confirmed,
       er.personal_votes AS "electionVotes",
       er.mandate_type   AS "mandateType",
       er.elected        AS "elected"
     FROM member_discipline md
-    JOIN members m ON m.id = md.member_id
+    JOIN web_members m ON m.id = md.member_id
     LEFT JOIN member_current_party mcp ON mcp.member_id = md.member_id
     LEFT JOIN member_attendance ma ON ma.member_id = md.member_id
-    LEFT JOIN LATERAL (
-      SELECT personal_votes, mandate_type, elected
-        FROM member_election_results er
-       WHERE er.member_id = md.member_id
-       ORDER BY er.election_code DESC
-       LIMIT 1
-    ) er ON true
-    -- Exclude substitute members (asendusliikmed) who appear in voting rosters but never
-    -- cast a real ballot: the API lists them in voters[] yet every ballot is 'absent', so
-    -- they have 0 counted votes and nothing to rank. (All seated members score >0.)
-    WHERE md.counted_votes > 0
+    LEFT JOIN web_election_results er ON er.member_id = md.member_id
+    WHERE m.confirmed
     ORDER BY "disciplineScore" ASC NULLS LAST, md.full_name ASC
   `);
   return rows;
@@ -76,7 +69,7 @@ export async function getMemberIndex(): Promise<MemberIndexRow[]> {
   const { rows } = await pool.query(`
     SELECT m.full_name AS "fullName", m.slug,
            mcp.party_short_name AS "partyShortName", m.active
-      FROM members m
+      FROM web_members m
       LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
      ORDER BY m.active DESC, m.full_name ASC
   `);
@@ -101,11 +94,11 @@ export async function getPeerAverages(memberId: number): Promise<PeerAverages> {
           FROM member_discipline
          WHERE counted_votes >= 20 AND member_id <> $1) AS "avgDiscipline",
        (SELECT avg(total)::float
-          FROM member_speech_stats WHERE member_id <> $1) AS "avgSpeeches",
+          FROM web_speech_stats WHERE member_id <> $1) AS "avgSpeeches",
        (SELECT avg(spent_eur)::float
-          FROM member_expenses
-         WHERE year = (SELECT max(year) FROM member_expenses) AND member_id <> $1) AS "avgSpent",
-       (SELECT max(year) FROM member_expenses) AS "expenseYear"`,
+          FROM web_expenses
+         WHERE year = (SELECT max(year) FROM web_expenses) AND member_id <> $1) AS "avgSpent",
+       (SELECT max(year) FROM web_expenses) AS "expenseYear"`,
     [memberId],
   );
   const r = rows[0] ?? {};
@@ -132,6 +125,8 @@ export type MemberRecord = {
   email: string | null;
   phone: string | null;
   senorityDays: number | null;
+  asOf: string;
+  otherTerm: number | null;
   mandateStartedOn: string | null;
   boardRole: string | null; // ESIMEES | ASEESIMEES | null (Riigikogu juhatus)
 };
@@ -181,9 +176,13 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
             m.photo_thumb_path AS "photoThumbPath", m.photo_url AS "photoUrl",
             m.date_of_birth::text AS "dateOfBirth", m.gender, m.email, m.phone,
             m.parliament_seniority_days AS "senorityDays",
+            m.as_of::text AS "asOf",
+            (SELECT mt.term_number FROM member_terms mt JOIN riigikogu_terms t ON t.number=mt.term_number
+              WHERE t.published AND mt.member_id=m.id AND mt.confirmed AND mt.term_number<>selected_term()
+              ORDER BY mt.term_number DESC LIMIT 1) AS "otherTerm",
             m.mandate_started_on::text AS "mandateStartedOn",
             m.board_role AS "boardRole"
-       FROM members m
+       FROM web_members m
        LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
       WHERE m.slug = $1`,
     [slug],
@@ -217,8 +216,8 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
               AND mva.member_choice IN ('yes','no','abstain') AND NOT mva.is_procedural
               AND mva.member_choice <> mva.party_majority_choice) AS defections,
             MIN(v.voted_at)::text AS "firstDate", MAX(v.voted_at)::text AS "lastDate"
-       FROM ballot_alignment mva
-       JOIN votes v ON v.id = mva.vote_id
+       FROM web_ballot_alignment mva
+       JOIN web_votes v ON v.id = mva.vote_id
        LEFT JOIN parties p ON p.id = mva.party_id
       WHERE mva.member_id = $1
       GROUP BY p.short_name, p.name
@@ -234,8 +233,8 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
             do_.stage AS "outcomeStage",
             mva.member_choice AS "memberChoice", mva.party_majority_choice AS "partyMajorityChoice",
             mva.is_procedural AS "isProcedural", p.short_name AS "partyShortName"
-       FROM ballot_alignment mva
-       JOIN votes v ON v.id = mva.vote_id
+       FROM web_ballot_alignment mva
+       JOIN web_votes v ON v.id = mva.vote_id
        LEFT JOIN parties p ON p.id = mva.party_id
        LEFT JOIN draft_outcomes do_ ON do_.draft_uuid = v.draft_uuid
       WHERE mva.member_id = $1 AND ${DEFECTION_SQL}
@@ -245,8 +244,8 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
     pool.query(
     // One row per vote (not DISTINCT per day): the timeline's aria-label counts votes.
     `SELECT to_char(v.voted_at, 'YYYY-MM-DD') AS d
-       FROM ballot_alignment mva
-       JOIN votes v ON v.id = mva.vote_id
+       FROM web_ballot_alignment mva
+       JOIN web_votes v ON v.id = mva.vote_id
       WHERE mva.member_id = $1 AND NOT (${DEFECTION_SQL})
       ORDER BY v.voted_at`,
       [id],
@@ -256,20 +255,17 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
             MAX(ct.started_on)::text AS "startedOn",
             MAX(ct.ended_on)::text   AS "endedOn"
        FROM member_committee_terms ct JOIN committees c ON c.id = ct.committee_id
-      WHERE ct.member_id = $1
+      WHERE ct.member_id = $1 AND ct.term_number=selected_term()
       GROUP BY c.name
       ORDER BY MAX(ct.started_on) DESC NULLS LAST`,
       [id],
     ),
-    // Districts can span multiple Riigikogu terms (a returning MP represented a different
-    // valimisringkond in an earlier koosseis); the app is scoped to the XV Riigikogu, so show
-    // only this term's district(s). term number 15 = the current koosseis.
     pool.query(
     `SELECT DISTINCT d.name, NULL::text AS "startedOn", NULL::text AS "endedOn"
        FROM member_district_terms dt
        JOIN electoral_districts d ON d.id = dt.district_id
        JOIN riigikogu_terms rt ON rt.id = dt.term_id
-      WHERE dt.member_id = $1 AND rt.number = 15`,
+      WHERE dt.member_id = $1 AND rt.number = selected_term()`,
       [id],
     ),
   ]);
@@ -295,12 +291,7 @@ export async function getMemberDetail(slug: string): Promise<MemberDetail | null
       pool.query(
         `SELECT b.vote_id AS "voteId", p.short_name AS party, ${TALLY}
          FROM ballots b
-         JOIN votes v ON v.id = b.vote_id
-         JOIN member_faction_terms mft ON mft.member_id = b.member_id
-           AND mft.started_on <= v.voted_at::date
-           AND (mft.ended_on IS NULL OR mft.ended_on > v.voted_at::date)
-           AND mft.party_id IS NOT NULL
-         JOIN parties p ON p.id = mft.party_id
+         JOIN parties p ON p.id = b.faction_id
         WHERE b.vote_id = ANY($1::int[])
         GROUP BY b.vote_id, p.short_name`,
         [defectionIds],

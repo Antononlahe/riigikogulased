@@ -28,12 +28,19 @@ const NEUTRAL: PartyToken = {
 };
 
 export function isKnownParty(shortName: string | null | undefined): shortName is PartyShort {
-  return !!shortName && shortName in TABLE;
+  return !!shortName && Object.prototype.hasOwnProperty.call(TABLE, shortName);
 }
 
 export function partyToken(shortName: string | null | undefined): PartyToken {
-  return isKnownParty(shortName) ? TABLE[shortName] : NEUTRAL;
+  return isKnownParty(shortName) ? TABLE[shortName] : shortName ? { ...NEUTRAL, label: shortName } : NEUTRAL;
 }
 
 /** The six seeded parties, in palette order, for filter controls. */
 export const PARTY_ORDER: PartyShort[] = ["RE", "EKRE", "KE", "E200", "SDE", "I"];
+
+/** Keep the established colour order, then show any new names as supplied. */
+export function presentParties(names: Iterable<string | null>): string[] {
+  const values = new Set([...names].filter((p): p is string => !!p));
+  return [...PARTY_ORDER.filter((p) => values.has(p)),
+    ...[...values].filter((p) => !isKnownParty(p)).sort((a, b) => a.localeCompare(b, "et"))];
+}

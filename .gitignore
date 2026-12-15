@@ -47,3 +47,12 @@ apps/scraper/.cache/
 # vercel
 .vercel
 .superpowers/
+
+# Private source snapshots and local exports. Do not publish contacts or birth dates.
+apps/scraper/cache/election/RK_2027/
+apps/scraper/cache/election/*/current.json
+apps/scraper/cache/election/*/*.xml.gz
+apps/scraper/cache/api/rosters/
+apps/scraper/cache/api/plenary-members-extra.json.gz
+*.dump
+*.age

@@ -1,4 +1,4 @@
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
 import { MemberAvatar } from "@/components/member-avatar";
 

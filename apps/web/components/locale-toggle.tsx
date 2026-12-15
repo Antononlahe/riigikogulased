@@ -17,7 +17,7 @@ export function LocaleToggle() {
       variant="ghost"
       size="sm"
       aria-label={t("label")}
-      onClick={() => router.replace(pathname, { locale: other })}
+      onClick={() => router.replace(pathname + window.location.search + window.location.hash, { locale: other })}
     >
       {current === "et" ? t("et") : t("en")}
     </Button>

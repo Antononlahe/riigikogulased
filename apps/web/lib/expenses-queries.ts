@@ -26,7 +26,7 @@ export type ExpenseLeaderRow = {
 /** Years we have expense data for, newest first (drives the leaderboard year selector). */
 export async function getExpenseYears(): Promise<number[]> {
   const { rows } = await pool.query(
-    `SELECT DISTINCT year FROM member_expenses ORDER BY year DESC`,
+    `SELECT DISTINCT year FROM web_expenses ORDER BY year DESC`,
   );
   return rows.map((r) => r.year as number);
 }
@@ -38,8 +38,8 @@ export async function getExpenseLeaderboard(year: number): Promise<ExpenseLeader
     `SELECT m.id AS "memberId", m.full_name AS "fullName", m.slug,
             mcp.party_short_name AS "partyShortName", m.photo_thumb_path AS "photoThumbPath",
             m.active, e.limit_eur AS "limit", e.spent_eur AS "spent", e.breakdown
-       FROM member_expenses e
-       JOIN members m ON m.id = e.member_id
+       FROM web_expenses e
+       JOIN web_members m ON m.id = e.member_id
        LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
       WHERE e.year = $1
       ORDER BY e.spent_eur DESC`,
@@ -57,7 +57,7 @@ export async function getExpenseLeaderboard(year: number): Promise<ExpenseLeader
 export async function getMemberExpenses(memberId: number): Promise<ExpenseYear[]> {
   const { rows } = await pool.query(
     `SELECT year, limit_eur AS "limit", spent_eur AS "spent", breakdown
-       FROM member_expenses WHERE member_id = $1 ORDER BY year DESC`,
+       FROM web_expenses WHERE member_id = $1 ORDER BY year DESC`,
     [memberId],
   );
   return rows.map((r) => ({

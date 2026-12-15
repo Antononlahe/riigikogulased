@@ -63,11 +63,13 @@ export async function SpeechPanel({
   memberId,
   boardRole,
   mandateStartedOn,
+  asOf,
   avgSpeeches,
 }: {
   stats: SpeechStats;
   memberId: number;
   boardRole?: string | null;
+  asOf: string;
   mandateStartedOn?: string | null;
   avgSpeeches?: number | null;
 }) {
@@ -79,7 +81,7 @@ export async function SpeechPanel({
   // Tenure context: a recent joiner's low counts are expected, not low activity. The headline
   // tenure now lives in the member header; here we only keep the recency flag for the note below.
   const days = mandateStartedOn
-    ? Math.floor((Date.now() - Date.parse(mandateStartedOn)) / 86_400_000)
+    ? Math.floor((Date.parse(asOf) - Date.parse(mandateStartedOn)) / 86_400_000)
     : null;
   const recent = days != null && days < RATE_FLOOR_DAYS;
   return (

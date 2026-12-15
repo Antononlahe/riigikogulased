@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
 import { PARTY_ORDER } from "@/lib/party";
 import { friendshipCountry, type CaucusMember } from "@/lib/varia";

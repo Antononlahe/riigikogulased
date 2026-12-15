@@ -1,9 +1,11 @@
 "use client";
 
+import { browserTerm } from "@/lib/term";
+
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { X } from "lucide-react";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { PartyBadge } from "@/components/party-badge";
 import { HL_START, HL_END, pageList, type SpeechHit } from "@/lib/speech-search";
 
@@ -72,7 +74,7 @@ export function SpeechSearch({ memberId }: { memberId?: number }) {
       const member = memberId ? `memberId=${memberId}&` : "";
       const ex = exact ? "exact=1&" : "";
       const res = await fetch(
-        `/api/speeches?${member}${ex}q=${encodeURIComponent(term)}&offset=${(p - 1) * PAGE_SIZE}`,
+        browserTerm(`/api/speeches?${member}${ex}q=${encodeURIComponent(term)}&offset=${(p - 1) * PAGE_SIZE}`),
       );
       const data = (await res.json()) as { hits: SpeechHit[]; total: number };
       if (id !== reqId.current) return;

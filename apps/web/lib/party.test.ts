@@ -18,7 +18,7 @@ describe("partyToken", () => {
     const neutral = { fill: "var(--muted-foreground)", ink: "var(--muted-foreground)", onFill: "var(--background)", label: "—" };
     expect(partyToken(null)).toEqual(neutral);
     expect(partyToken(undefined)).toEqual(neutral);
-    expect(partyToken("XYZ")).toEqual(neutral);
+    expect(partyToken("XYZ")).toEqual({ ...neutral, label: "XYZ" });
   });
 });
 

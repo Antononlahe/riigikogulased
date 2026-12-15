@@ -10,7 +10,7 @@ import httpx
 DEFAULT_API_BASE = "https://api.riigikogu.ee"
 DEFAULT_UA = (
     "parteidistsipliin-scraper/0.2 "
-    "(+https://github.com/antononlahe/parteidistsipliin; data CC-BY-SA 3.0)"
+    "(+https://github.com/Antononlahe/riigikogulased; data CC-BY-SA 3.0)"
 )
 
 
@@ -32,8 +32,9 @@ class ApiClient:
         raw_base = base_url or os.getenv("RIIGIKOGU_API_BASE") or DEFAULT_API_BASE
         self.base_url = raw_base.rstrip("/")
         self.user_agent = user_agent or os.getenv("SCRAPER_USER_AGENT") or DEFAULT_UA
-        env_delay = int(os.getenv("API_REQUEST_DELAY_MS", "1000"))
+        env_delay = max(1000, int(os.getenv("API_REQUEST_DELAY_MS", "1000")))
         self.delay_s = (env_delay if delay_ms is None else delay_ms) / 1000
+        self._dispatch = asyncio.Lock()
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(30.0),
             headers={"User-Agent": self.user_agent, "Accept": "application/json"},
@@ -72,7 +73,8 @@ class ApiClient:
         # cron run on a single slow/flaky response from the API.
         last_exc: httpx.RequestError | None = None
         for attempt in range(5):
-            await self._respect_delay()
+            async with self._dispatch:
+                await self._respect_delay()
             try:
                 resp = await self._client.get(url, params=params, headers={"Accept": accept})
             except httpx.RequestError as exc:

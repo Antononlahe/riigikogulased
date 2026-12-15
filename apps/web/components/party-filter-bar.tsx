@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { ChevronDown } from "lucide-react";
-import { PARTY_ORDER } from "@/lib/party";
+import { presentParties } from "@/lib/party";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,11 +15,13 @@ import {
  *  liikmeid" toggle, and a live count. Each host owns the state and applies the filter itself. */
 export function PartyFilterBar({
   party,
+  rows,
   onParty,
   showFormer,
   onShowFormer,
   count,
 }: {
+  rows: { partyShortName: string | null }[];
   party: string | null;
   onParty: (p: string | null) => void;
   showFormer: boolean;
@@ -38,7 +40,7 @@ export function PartyFilterBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem onClick={() => onParty(null)}>{f("all")}</DropdownMenuItem>
-          {PARTY_ORDER.map((p) => (
+          {presentParties(rows.map(r => r.partyShortName)).map((p) => (
             <DropdownMenuItem key={p} onClick={() => onParty(p)}>
               {p}
             </DropdownMenuItem>

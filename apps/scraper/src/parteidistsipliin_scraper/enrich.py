@@ -15,6 +15,7 @@ def photo_download_url(photo_uuid: str) -> str:
 
 
 class CommitteeTerm(NamedTuple):
+    term_number: int | None
     uuid: str
     name: str
     type_code: str
@@ -70,6 +71,7 @@ def committee_terms(m: PlenaryMember) -> list[CommitteeTerm]:
         mem = c.membership
         out.append(
             CommitteeTerm(
+                term_number=mem.membershipNumber if mem else None,
                 uuid=c.uuid,
                 name=c.name,
                 type_code=c.type.code,

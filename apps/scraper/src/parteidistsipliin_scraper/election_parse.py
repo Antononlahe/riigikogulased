@@ -116,10 +116,10 @@ def parse_candidates(results_xml: str, dob_by_appid: dict[str, str]) -> list[Ele
                 continue
             for c in cs.findall("candidate"):
                 out.append(_candidate_result(c, party.findtext("code"), dob_by_appid))
-        inds = er.find("independentCandidates")
-        if inds is not None:
-            for c in inds.findall("independentCandidate"):
-                out.append(_candidate_result(c, None, dob_by_appid))
+        # RK v2 nests independents alongside parties. District-level
+        # independentCandidate elements only contain vote distribution.
+        for c in vm.findall("independentCandidates/candidates/candidate"):
+            out.append(_candidate_result(c, None, dob_by_appid))
     return out
 
 

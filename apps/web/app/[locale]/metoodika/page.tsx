@@ -2,9 +2,8 @@ import { getTranslations, setRequestLocale } from "next-intl/server";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 
-export const revalidate = 86400;
 
-// Static methodology page: how the discipline metric works, in plain language. The canonical
+// Methodology page: how the discipline metric works, in plain language. The canonical
 // technical definition lives in packages/db/migrations/0003_erakond.sql and CLAUDE.md.
 export default async function MetoodikaPage({
   params,
@@ -15,7 +14,7 @@ export default async function MetoodikaPage({
   setRequestLocale(locale);
   const t = await getTranslations("metoodika");
 
-  const sections = ["s1", "s2", "s3", "s4", "s5", "s6"] as const;
+  const sections = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"] as const;
 
   return (
     <>

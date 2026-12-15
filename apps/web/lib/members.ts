@@ -26,15 +26,13 @@ export type MandateKey =
   | "notElected"
   | null;
 
-/** The election-mandate label key for a member, mirroring the member-page election panel:
- *  elected -> mandate type; non-elected but still sitting -> substitute (asendusliige);
- *  non-elected and gone -> notElected; no recorded result -> null (renders as "—"). */
+/** Only a verified service record establishes entry as a replacement. */
 export function mandateKey(
-  r: Pick<MemberDisciplineRow, "elected" | "mandateType" | "active">,
+  r: Pick<MemberDisciplineRow, "elected" | "mandateType" | "confirmed">,
 ): MandateKey {
   if (r.elected === null) return null;
-  if (r.elected) return (r.mandateType ?? "PERSONAL").toLowerCase() as MandateKey;
-  return r.active ? "substitute" : "notElected";
+  if (r.elected) return r.mandateType ? r.mandateType.toLowerCase() as MandateKey : null;
+  return r.confirmed ? "substitute" : "notElected";
 }
 
 /**

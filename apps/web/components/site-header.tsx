@@ -1,14 +1,17 @@
-import { getTranslations } from "next-intl/server";
+import { currentTerm } from "@/lib/db";
+import { getLocale, getTranslations } from "next-intl/server";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LayoutToggle } from "@/components/layout-toggle";
 import { LocaleToggle } from "@/components/locale-toggle";
 import { MemberSearch } from "@/components/member-search";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { getMemberIndex, type MemberIndexRow } from "@/lib/queries";
 
 export async function SiteHeader() {
   const site = await getTranslations("site");
   const nav = await getTranslations("nav");
+  const { term, published } = await currentTerm();
+  const locale = await getLocale();
   let memberIndex: MemberIndexRow[] = [];
   try {
     memberIndex = await getMemberIndex();
@@ -24,7 +27,7 @@ export async function SiteHeader() {
           {site("title")}
         </Link>
         <nav className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
-          {/* Four flat citizen-facing headings; no dropdown to hide behind. */}
+          <Link href="/valimised" className="font-semibold text-foreground hover:underline">{nav("elections")}</Link>
           <Link href="/saadikud" className="hover:text-foreground">{nav("members")}</Link>
           <Link href="/statistika/sonavotud" className="hover:text-foreground">{nav("speeches")}</Link>
           <Link href="/statistika/kulud" className="hover:text-foreground">{nav("expenses")}</Link>
@@ -46,6 +49,16 @@ export async function SiteHeader() {
           <ThemeToggle />
           <LayoutToggle />
         </nav>
+        <div className="flex w-full items-center gap-3 text-xs text-muted-foreground">
+          <span>{nav("term")}</span>
+          {([15, 16] as const).map(n => (
+            <a key={n} aria-current={term === n ? "page" : undefined}
+              href={(locale === "en" ? "/en" : "") + (n > published ? "/valimised" : `/?term=${n}`)}
+              className={term === n ? "font-bold text-foreground" : "underline underline-offset-4"}>
+              {n === 15 ? "XV · 2023" : "XVI · 2027"}{n > published ? " · " + nav("pending") : ""}
+            </a>
+          ))}
+        </div>
       </div>
     </header>
   );

@@ -1,14 +1,13 @@
 import { getTranslations, setRequestLocale } from "next-intl/server";
 import { getMemberDiscipline, type MemberDisciplineRow } from "@/lib/queries";
 import { getElectedNonSitting, type NonSittingCandidate } from "@/lib/election-queries";
-import { Link } from "@/i18n/routing";
+import { Link } from "@/components/term-link";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { MembersTable } from "@/components/members-table";
 import { NonSitting } from "@/components/election/non-sitting";
 import { FactionMetricBars } from "@/components/factions/faction-metric-bars";
 
-export const revalidate = 86400; // daily; data refreshes once/day via the scraper cron
 
 // The party-discipline table -- the site's flagship metric. Was the home page until the front
 // door became the stats hub (/); the "biggest rebel" hub card and the nav both link here.
@@ -55,8 +54,6 @@ export default async function DisciplinePage({
           {dbError ? (
             <p className="mt-6 rounded border border-destructive/40 bg-destructive/5 p-4 text-sm">
               {t("empty")}
-              <br />
-              <span className="font-mono text-xs">{dbError}</span>
             </p>
           ) : rows.length === 0 ? (
             <p className="mt-6 text-sm text-muted-foreground">{t("empty")}</p>

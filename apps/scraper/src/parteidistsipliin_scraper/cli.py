@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import typer
 from dotenv import load_dotenv
 
-from parteidistsipliin_scraper import db
+from parteidistsipliin_scraper import coverage, db, elections
+from parteidistsipliin_scraper import terms as parliament
 from parteidistsipliin_scraper.api_cache import ApiVoteCache
 from parteidistsipliin_scraper.api_client import ApiClient
 from parteidistsipliin_scraper.api_models import PlenaryMember, SittingGroup, Voting
@@ -21,7 +22,6 @@ from parteidistsipliin_scraper.ariregister_models import (
 )
 from parteidistsipliin_scraper.ariregister_parse import parse_member_history, parse_search_results
 from parteidistsipliin_scraper.election_cache import ElectionCache
-from parteidistsipliin_scraper.election_parse import parse_election
 from parteidistsipliin_scraper.enrich import photo_download_url
 from parteidistsipliin_scraper.eurovoc_cache import EurovocCache
 from parteidistsipliin_scraper.eurovoc_models import (
@@ -59,7 +59,9 @@ async def _fetch_sessions(client: ApiClient, cache: ApiVoteCache) -> None:
     cache.write_sessions(await client.get_json("/api/sessions"))
 
 
-async def _scrape_range(start: date, end: date, *, cache_only: bool = False) -> int:
+async def _scrape_range(
+    start: date, end: date, *, cache_only: bool = False, scheduled: bool = False
+) -> int:
     cache = ApiVoteCache()
     if cache_only:
         async with ApiClient() as client:
@@ -71,30 +73,64 @@ async def _scrape_range(start: date, end: date, *, cache_only: bool = False) -> 
             ctx = _new_context(cache)
             write_sessions(conn, ctx)
             n = await _scrape_into(client, conn, start, end, cache, ctx)
-            if n:  # nothing new -> alignment inputs unchanged, skip the ~8s exclusive-lock refresh
+            if n:
+                parliament.refresh_faction_history(conn)
                 db.refresh_alignment(conn)
+            if scheduled:
+                parliament.mark_complete(conn, "votes", end)
             conn.commit()
             return n
 
 
 async def _scrape_into(client, conn, start, end, cache, ctx, *, cache_only=False) -> int:
     n = 0
-    cursor = start
-    while cursor <= end:
-        iso = cursor.isoformat()
-        groups_raw = await client.get_json("/api/votings", {"startDate": iso, "endDate": iso})
-        for g in (SittingGroup.model_validate(x) for x in groups_raw):
-            for summary in g.votings:
-                if cache.has(summary.uuid):
-                    continue
-                if not cache_only and db.vote_exists(conn, summary.uuid):
-                    continue
-                raw = await client.get_json(f"/api/votings/{summary.uuid}")
-                cache.append_voting(raw)
-                if not cache_only:
-                    write_voting(conn, Voting.model_validate(raw), ctx)
-                n += 1
-        cursor += timedelta(days=1)
+    for lo, hi in _month_ranges(start, end):
+        groups = await client.get_json(
+            "/api/votings", {"startDate": lo.isoformat(), "endDate": hi.isoformat()}
+        )
+        expected: dict[str, int | None] = {}
+        for group in (SittingGroup.model_validate(x) for x in groups):
+            for summary in group.votings:
+                if summary.uuid in expected and expected[summary.uuid] != group.membership:
+                    raise ValueError(f"Conflicting terms for {summary.uuid}")
+                expected[summary.uuid] = group.membership
+        if not expected:
+            continue
+        present = set()
+        if not cache_only:
+            for saved in conn.execute(
+                """SELECT v.riigikogu_uuid::text id,t.number FROM votes v
+                   LEFT JOIN sittings s ON s.id=v.sitting_id
+                   LEFT JOIN riigikogu_terms t ON t.id=s.term_id
+                   WHERE v.riigikogu_uuid=ANY(%s::uuid[])""",
+                (list(expected),),
+            ):
+                uuid = saved["id"]
+                if saved["number"] and expected[uuid] and saved["number"] != expected[uuid]:
+                    raise ValueError(f"Stored vote term conflicts with list for {uuid}")
+                if saved["number"]:
+                    present.add(uuid)
+        fetched = []
+        pending = []
+        for uuid, number in expected.items():
+            raw = cache.get_voting(uuid)
+            if raw and raw.get("membership") and number and raw["membership"] != number:
+                raise ValueError(f"Term changed for {uuid}")
+            if not raw:
+                raw = await client.get_json(f"/api/votings/{uuid}")
+                if raw.get("uuid") != uuid:
+                    raise ValueError(f"Wrong vote for {uuid}")
+                raw["membership"] = number
+                Voting.model_validate(raw)
+                fetched.append(raw)
+            if not cache_only and uuid not in present:
+                pending.append(
+                    Voting.model_validate({**raw, "membership": number or raw.get("membership")})
+                )
+        cache.append_many(fetched)
+        for vote in sorted(pending, key=lambda x: x.startDateTime):
+            write_voting(conn, vote, ctx)
+        n += len(fetched) if cache_only else len(pending)
     return n
 
 
@@ -105,7 +141,7 @@ def backfill(
     cache_only: bool = typer.Option(False, "--cache-only", help="Write the cache only."),
 ) -> None:
     """Ingest every sitting day in the range from the API (writes cache + database)."""
-    end_date = (end or datetime.now()).date()
+    end_date = end.date() if end else parliament.today()
     n = asyncio.run(_scrape_range(start.date(), end_date, cache_only=cache_only))
     verb = "Cached" if cache_only else "Ingested"
     typer.echo(f"{verb} {n} new votings between {start.date()} and {end_date}.")
@@ -113,10 +149,12 @@ def backfill(
 
 @app.command()
 def daily() -> None:
-    """Ingest yesterday's votings. Intended for the GitHub Actions cron."""
-    target = date.today() - timedelta(days=1)
-    n = asyncio.run(_scrape_range(target, target))
-    typer.echo(f"Ingested {n} votings for {target}.")
+    """Catch up from the last successful run, repeating the last three Tallinn days."""
+    end = parliament.today() - timedelta(days=1)
+    with db.connect() as conn:
+        start = parliament.overlap_start(conn, "votes", end)
+    n = asyncio.run(_scrape_range(start, end, scheduled=True))
+    typer.echo(f"Ingested {n} votings between {start} and {end}.")
 
 
 @app.command()
@@ -129,6 +167,24 @@ def migrate() -> None:
     with db.connect() as conn:
         ran = db.apply_migrations(conn)
     typer.echo(f"Applied migrations: {', '.join(ran) if ran else 'none (up to date)'}.")
+
+
+@app.command()
+def verify_archive(
+    start: datetime = typer.Option(..., "--from"),  # noqa: B008
+    end: datetime = typer.Option(..., "--to"),  # noqa: B008
+    online: bool = typer.Option(False, "--online", help="Compare the official vote list too."),
+    speeches: bool = typer.Option(False, "--speeches", help="Check archived transcript IDs."),
+) -> None:
+    """Compare vote identities, terms, sessions and optionally speech attribution."""
+    if start > end:
+        raise typer.BadParameter("Invalid date range")
+    lo, hi = start.date(), end.date()
+    official = asyncio.run(coverage.official_votes(_month_ranges(lo, hi))) if online else None
+    with db.connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        result = coverage.verify(conn, lo, hi, official, speeches=speeches)
+    typer.echo(json.dumps(result, sort_keys=True))
 
 
 @app.command()
@@ -159,47 +215,81 @@ def thresholds() -> None:
     typer.echo(f"Classified {len(rows)} votings ({n51} need 51 votes).")
 
 
+def _restore_parties(conn, members, ctx) -> None:
+    ar_cache = AriregisterCache()
+    for m in members:
+        shtml = ar_cache.read_search(m.fullName)
+        if shtml is None:
+            continue
+        cand = match_candidate(
+            parse_search_results(shtml), full_name=m.fullName, date_of_birth=m.dateOfBirth
+        )
+        if cand is None:
+            continue
+        if cand.person_id:
+            hhtml = ar_cache.read_history(cand.person_id)
+            terms = memberships_to_party_terms(parse_member_history(hhtml)) if hhtml else []
+        else:
+            pt = card_to_party_term(cand.party_name)
+            terms = [pt] if pt else []
+        if terms:
+            write_erakond_terms(conn, m.uuid, m.fullName, terms, ctx)
+
+
 @app.command()
-def rebuild() -> None:
+def rebuild(
+    skip_speeches: bool = typer.Option(False, "--skip-speeches", help="Skip the transcript index."),
+) -> None:
     """Rebuild the database from the on-disk API cache, with no network access."""
     cache = ApiVoteCache()
     votings = cache.read_votings()
-    members = cache.read_members()
+    members = cache.read_members(legacy=True)
     ctx = _new_context(cache)
     with db.connect() as conn:
         db.apply_migrations(conn)
+        latest = parliament.published_terms(conn)[-1]["number"]
+        if latest > parliament.roster_term(cache.read_members()):
+            raise ValueError("The archived roster predates the published term")
         write_sessions(conn, ctx)
         for v in votings:
             write_voting(conn, v, ctx)
+        parliament.refresh_faction_history(conn)
+        ctx.roster_number = parliament.roster_term(members)
         for m in members:
             write_member(conn, m, ctx, active=True)
         for m in cache.read_members_extra():
-            write_member(conn, m, ctx, active=False)
-        ar_cache = AriregisterCache()
-        for m in members:
-            shtml = ar_cache.read_search(m.fullName)
-            if shtml is None:
-                continue
-            cand = match_candidate(
-                parse_search_results(shtml), full_name=m.fullName, date_of_birth=m.dateOfBirth
+            ctx.roster_number = (
+                m.plenaryMembership.membershipNumber if m.plenaryMembership else None
             )
-            if cand is None:
-                continue
-            if cand.person_id:
-                hhtml = ar_cache.read_history(cand.person_id)
-                terms = memberships_to_party_terms(parse_member_history(hhtml)) if hhtml else []
-            else:
-                pt = card_to_party_term(cand.party_name)
-                terms = [pt] if pt else []
-            if terms:
-                write_erakond_terms(conn, m.uuid, m.fullName, terms, ctx)
+            if ctx.roster_number:
+                ctx.term_id(conn, ctx.roster_number)
+            write_member(conn, m, ctx, active=False)
+        ctx.roster_number = parliament.roster_term(members)
+        _restore_parties(conn, members, ctx)
+        for number, day, declared_on, roster in cache.roster_snapshots():
+            if number != parliament.roster_term(roster) or len(roster) != 101:
+                raise ValueError("Invalid archived roster")
+            if number == 16 and ctx.roster_number != 16:
+                _replay_elections(conn)
+                elections.activate(conn, "RK_2027", declared_on, number, len(roster))
+            elif number not in (15, 16):
+                raise ValueError("Unknown roster term")
+            ctx.roster_number = number
+            for m in roster:
+                write_member(conn, m, ctx)
+            parliament.finish_roster(conn, number, [m.uuid for m in roster], day)
+            _restore_parties(conn, roster, ctx)
+            members = roster
         ec = EurovocCache()
         fields_et, fields_en = ec.read_fields("et"), ec.read_fields("en")
         if fields_et and fields_en:
             etids = sorted({m.etid for m in parse_fields(fields_et)[1]})
             micro = {
-                lang: {etid: ec.read_microthes(etid, lang) for etid in etids
-                       if ec.read_microthes(etid, lang) is not None}
+                lang: {
+                    etid: ec.read_microthes(etid, lang)
+                    for etid in etids
+                    if ec.read_microthes(etid, lang) is not None
+                }
                 for lang in ("et", "en")
             }
             write_eurovoc_taxonomy(conn, fields_et, fields_en, micro["et"], micro["en"])
@@ -213,19 +303,20 @@ def rebuild() -> None:
                     et = parse_draft_descriptor_edids(raw)
                     if et:
                         write_volume_topics(conn, draft_uuid, et)
-        el_cache = ElectionCache()
-        for ec_dir in sorted(el_cache.dir.glob("RK_*")) if el_cache.dir.exists() else []:
-            code = ec_dir.name
-            results_xml = el_cache.read(code, "RESULTS")
-            cands_xml = el_cache.read(code, "ELECTION_CANDIDATES")
-            if results_xml and cands_xml:
-                _write_election_results(conn, parse_election(results_xml, cands_xml), code)
-        speech_raw = cache.read_speeches()
-        if speech_raw:
-            _ingest_speech_stats(conn, speech_raw, _TERM_START, None)
+        _replay_elections(conn)
+        for term in parliament.published_terms(conn):
+            speech_raw = cache.read_speeches(term["number"])
+            if speech_raw:
+                _ingest_speech_stats(
+                    conn,
+                    speech_raw,
+                    term["number"],
+                    term["started_on"] or term["declared_on"],
+                    None,
+                )
         # Replay cached verbatims -> searchable speeches (re-lemmatised). Needs the `nlp`
         # extra; skip (don't fail the rebuild) if EstNLTK isn't installed.
-        verbatim_sittings = VerbatimCache().read_all()
+        verbatim_sittings = [] if skip_speeches else VerbatimCache().read_all()
         if verbatim_sittings:
             try:
                 _ingest_verbatims(conn, verbatim_sittings, no_lemma=False)
@@ -234,13 +325,15 @@ def rebuild() -> None:
         conn.commit()
         db.refresh_alignment(conn)
         conn.commit()
-        db.refresh_signatures(conn)
-        conn.commit()
+        if verbatim_sittings:
+            db.refresh_signatures(conn)
+            conn.commit()
         # Replay cached member profile pages -> CV data (bio, hobbies, universities, caucuses).
         prof_cache = ProfileCache()
         if prof_cache.read_all():
             _write_profiles(conn, prof_cache, sorted(db.all_member_riigikogu_ids(conn)))
             conn.commit()
+    kuluhuvitised()
     typer.echo(
         f"Rebuilt {len(votings)} votings, {len(ctx.sitting_id_by_uuid)} sittings, "
         f"{len(members)} members from cache."
@@ -253,56 +346,108 @@ def members() -> None:
     asyncio.run(_refresh_members())
 
 
-async def _refresh_members() -> None:
+@app.command()
+def activate_term(
+    declared_on: datetime = typer.Option(..., "--declared-on", help="Official declaration date."),  # noqa: B008
+) -> None:
+    """Publish XVI only after the official declaration, a complete count and confirmed roster."""
+    asyncio.run(_refresh_members(declared_on.date()))
+
+
+async def _refresh_members(declared_on: date | None = None) -> None:
     cache = ApiVoteCache()
-    with db.connect() as conn:
-        async with ApiClient() as client:
-            await _fetch_sessions(client, cache)
-            raw = await client.get_json("/api/plenary-members")
-            cache.write_members(raw)
+    async with ApiClient() as client:
+        await _fetch_sessions(client, cache)
+        raw = await client.get_json("/api/plenary-members")
+        listed = [PlenaryMember.model_validate(m) for m in raw]
+        number = parliament.roster_term(listed)
+        ids = [m.uuid for m in listed]
+        if len(ids) != 101 or any(m.active is False for m in listed):
+            raise ValueError(f"Incomplete roster ({len(ids)}). Preserving the previous roster.")
+        with db.connect() as conn:
             ctx = _new_context(cache)
+            ctx.roster_number = number
             write_sessions(conn, ctx)
-            listed = [PlenaryMember.model_validate(m) for m in raw]
+            if declared_on and any(
+                not m.plenaryMembership
+                or not m.plenaryMembership.startDate
+                or m.plenaryMembership.startDate < declared_on
+                or m.plenaryMembership.startDate > parliament.today()
+                for m in listed
+            ):
+                raise ValueError("Check official service dates before activating this roster")
+            if declared_on:
+                elections.activate(conn, "RK_2027", declared_on, number, len(listed))
+            active_term = parliament.published_terms(conn)[-1]
+            if number != active_term["number"]:
+                raise ValueError("Roster changed terms. Verify the declaration and activate first.")
             for m in listed:
                 write_member(conn, m, ctx, active=True)
-            conn.commit()
-
-            listed_ids = {m.uuid for m in listed}
-            gap_ids = sorted(db.all_member_riigikogu_ids(conn) - listed_ids)
-            extra_raw: list[dict] = []
+            parliament.finish_roster(conn, number, ids, parliament.today())
+            # The next vote archive may contain names missing from the current roster.
+            # Only fetch a historical biography once, never mark old MPs as new-term MPs.
+            gap_ids = [
+                r["riigikogu_id"]
+                for r in conn.execute(
+                    """SELECT riigikogu_id FROM members WHERE date_of_birth IS NULL
+                   AND NOT (riigikogu_id=ANY(%s))""",
+                    (ids,),
+                )
+            ]
+            if declared_on:
+                conn.execute(
+                    "INSERT INTO import_progress(source,through_date) VALUES ('verbatims',%s) "
+                    "ON CONFLICT(source) DO UPDATE SET through_date=least("
+                    "import_progress.through_date,excluded.through_date)",
+                    (declared_on,),
+                )
+            _replay_elections(conn, skip_stale=True)
+        cache.archive_roster(raw, number, active_term["declared_on"], parliament.today())
+        extra = {
+            m.uuid: m.model_dump(mode="json")
+            for m in cache.read_members_extra()
+            if m.uuid not in ids
+        }
+        with db.connect() as conn:
+            ctx.roster_number = None
             for uuid in gap_ids:
                 rec = await client.get_json(f"/api/plenary-members/{uuid}")
-                extra_raw.append(rec)
+                if rec.get("uuid") != uuid:
+                    raise ValueError("Unexpected member UUID")
+                extra[uuid] = rec
                 write_member(conn, PlenaryMember.model_validate(rec), ctx, active=False)
-            cache.write_members_extra(extra_raw)
-            conn.commit()
-        # No refresh_alignment here: write_member touches only enrichment/committee/district data,
-        # none of which are inputs to ballot_alignment (faction terms come from voters[]).
+            cache.write_members_extra(list(extra.values()))
+            _replay_elections(conn, skip_stale=True)
         typer.echo(f"Refreshed {len(listed)} active + {len(gap_ids)} former members.")
 
 
 @app.command()
-def photos() -> None:
+def photos(
+    files_only: bool = typer.Option(
+        False, "--files-only", help="Prepare a deployment without editing the DB."
+    ),
+) -> None:
     """Download member photos, compress to thumbnails, and record their paths."""
-    asyncio.run(_refresh_photos())
+    asyncio.run(_refresh_photos(files_only))
 
 
-async def _refresh_photos() -> None:
+async def _refresh_photos(files_only: bool = False) -> None:
     cache = ApiVoteCache()
     members_list = cache.read_members()
-    written = 0
-    with db.connect() as conn:
-        async with ApiClient() as client:
-            for m in members_list:
-                if m.photo is None:
-                    continue
-                mid = db.upsert_member(conn, m.uuid, m.fullName)
-                data = await client.get_bytes(photo_download_url(m.photo.uuid))
-                thumb_path = write_thumbnail(m.uuid, data)
-                db.set_member_thumb(conn, mid, thumb_path)
-                written += 1
-        conn.commit()
-    typer.echo(f"Wrote {written} member thumbnails.")
+    paths = {}
+    async with ApiClient() as client:
+        for m in members_list:
+            if m.photo is None:
+                continue
+            data = await client.get_bytes(photo_download_url(m.photo.uuid))
+            paths[m.uuid] = write_thumbnail(m.uuid, data)
+    if not files_only:
+        with db.connect() as conn:
+            for uuid, thumb_path in paths.items():
+                mid = db.member_id_by_riigikogu_id(conn, uuid)
+                if mid:
+                    db.set_member_thumb(conn, mid, thumb_path)
+    typer.echo(f"Wrote {len(paths)} member thumbnails.")
 
 
 @app.command()
@@ -320,6 +465,9 @@ async def _refresh_erakond(refresh: bool) -> None:
     matched = unmatched = 0
     with db.connect() as conn:
         ctx = _new_context(api_cache)
+        ctx.roster_number = parliament.roster_term(members_list)
+        if ctx.roster_number != parliament.published_terms(conn)[-1]["number"]:
+            raise ValueError("Refresh the published roster before updating parties")
         async with AriregisterClient() as client:
             for m in members_list:
                 shtml = ar_cache.read_search(m.fullName)
@@ -389,9 +537,7 @@ async def _refresh_eurovoc(refresh: bool) -> None:
             n = write_eurovoc_taxonomy(conn, fields["et"], fields["en"], micro["et"], micro["en"])
             conn.commit()
             n_drafts = await _ingest_draft_topics(client, conn, ec, refresh)
-    typer.echo(
-        f"Eurovoc: {len(etids)} microthesauruses, {n} descriptors, {n_drafts} bills linked."
-    )
+    typer.echo(f"Eurovoc: {len(etids)} microthesauruses, {n} descriptors, {n_drafts} bills linked.")
 
 
 async def _ingest_draft_topics(client, conn, ec, refresh: bool) -> int:
@@ -414,16 +560,15 @@ def _write_draft_outcome(conn, draft_uuid: str, raw: dict) -> None:
     """Persist a bill's final outcome (stage/status/accepted) from its draft JSON."""
     outcome = parse_draft_outcome(raw)
     db.upsert_draft_outcome(
-        conn, draft_uuid=draft_uuid, stage=outcome.stage,
-        status=outcome.status, accepted_on=outcome.accepted_on,
+        conn,
+        draft_uuid=draft_uuid,
+        stage=outcome.stage,
+        status=outcome.status,
+        accepted_on=outcome.accepted_on,
     )
 
 
-# XV Riigikogu start (riigikogu_terms seed); the speech-stats window opens here.
-_TERM_START = date(2023, 4, 10)
-
-
-def _ingest_speech_stats(conn, raw: list[dict], start: date, end: date | None) -> int:
+def _ingest_speech_stats(conn, raw: list[dict], term: int, start: date, end: date | None) -> int:
     """Upsert per-member speech counts from /api/statistics/speeches/plenary into the DB."""
     n = 0
     for m in raw:
@@ -431,10 +576,15 @@ def _ingest_speech_stats(conn, raw: list[dict], start: date, end: date | None) -
         if mid is None:
             continue  # a stats uuid we don't have as a member (shouldn't happen for XV)
         db.upsert_speech_stats(
-            conn, member_id=mid,
-            speeches=m.get("speeches") or 0, questions=m.get("questions") or 0,
-            procedural=m.get("procedural") or 0, total=m.get("total") or 0,
-            period_start=start, period_end=end,
+            conn,
+            term=term,
+            member_id=mid,
+            speeches=m.get("speeches") or 0,
+            questions=m.get("questions") or 0,
+            procedural=m.get("procedural") or 0,
+            total=m.get("total") or 0,
+            period_start=start,
+            period_end=end,
         )
         n += 1
     return n
@@ -516,7 +666,9 @@ def _write_profiles(conn, cache: ProfileCache, uuids: list[str]) -> int:
         if p.birthplace_town and coords is None:
             misses.append(p.birthplace_town)
         db.write_member_profile(
-            conn, mid, p,
+            conn,
+            mid,
+            p,
             profession_tag=prof_map.get(uuid),
             hobbies=[(h, hobby_map.get(h, "Muu")) for h in p.hobbies_raw],
             universities=higher_ed_institutions(p.education_raw),
@@ -544,36 +696,42 @@ def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int 
     Writes are batched (chunked executemany) rather than one round-trip per speech: at ~5k
     speeches a remote per-row insert is dominated by ~100ms RTT each.
     """
-    name_to_id = db.member_name_to_id(conn)
-    # Members who appear in older stenograms under a previous surname (marriage/divorce). The
-    # verbatim feed keys speeches by display name, so the old name must alias to the current
-    # member or those speeches are dropped. ponytail: hardcoded -- add a line if another MP
-    # changes name. Luisa Rõivas -> Luisa Värk (divorced 2025).
-    for old, current in {"Luisa Rõivas": "Luisa Värk"}.items():
-        if current in name_to_id:
-            name_to_id.setdefault(old, name_to_id[current])
+    terms = parliament.published_terms(conn)
+    by_term = {t["number"]: coverage.speaker_names(conn, t["number"]) for t in terms}
     batch: list[tuple] = []
     n = 0
     for sitting in sittings:
-        for rec in parse_sitting(sitting, name_to_id):
+        day = date.fromisoformat(sitting["date"][:10])
+        number = parliament.term_for_day(terms, day)
+        if sitting.get("membership") not in (None, number):
+            raise ValueError(f"Transcript on {day} conflicts with the published term")
+        for rec in parse_sitting(sitting, by_term[number]):
             lemmas = None if no_lemma else lemmatize(rec.text)
-            batch.append((
-                rec.member_id, rec.speech_key, rec.speaker_uuid, rec.spoken_at,
-                rec.sitting_date, rec.sitting_type, rec.agenda_title, rec.steno_link,
-                rec.text, lemmas,
-            ))
+            batch.append(
+                (
+                    rec.member_id,
+                    rec.speech_key,
+                    rec.speaker_uuid,
+                    rec.spoken_at,
+                    rec.sitting_date,
+                    rec.sitting_type,
+                    rec.agenda_title,
+                    rec.steno_link,
+                    rec.text,
+                    lemmas,
+                    number,
+                )
+            )
             if len(batch) >= chunk:
-                db.upsert_speeches(conn, batch)
-                n += len(batch)
+                n += db.upsert_speeches(conn, batch)
                 batch = []
-    db.upsert_speeches(conn, batch)
-    n += len(batch)
+    n += db.upsert_speeches(conn, batch)
     return n
 
 
 @app.command()
 def verbatims(
-    start: datetime = typer.Option(..., "--from", help="Inclusive start date (YYYY-MM-DD)."),  # noqa: B008
+    start: datetime | None = typer.Option(None, "--from", help="Default: resume daily ingest."),  # noqa: B008
     end: datetime | None = typer.Option(None, "--to", help="Inclusive end date; default today."),  # noqa: B008
     cache_only: bool = typer.Option(False, "--cache-only", help="Fetch + cache only, no DB."),
     no_lemma: bool = typer.Option(False, "--no-lemma", help="Skip lemmatisation."),
@@ -583,21 +741,33 @@ def verbatims(
     Fetches /api/steno/verbatims month by month, archives each sitting (gzip), and indexes
     every member-attributed SPEECH event. Needs the `nlp` extra (EstNLTK) unless --no-lemma.
     """
-    end_date = (end or datetime.now()).date()
+    end_date = end.date() if end else parliament.today()
+    scheduled = start is None and end is None and not cache_only and not no_lemma
+    if start:
+        start_date = start.date()
+    elif scheduled:
+        with db.connect() as conn:
+            start_date = parliament.overlap_start(conn, "verbatims", end_date)
+    else:
+        raise typer.BadParameter("--from is required for a manual range")
     cache = VerbatimCache()
     # Fetch is async (rate-limited API); the long lemmatise+DB ingest is plain synchronous
     # and runs OUTSIDE asyncio.run -- running ~25 min of blocking work inside the event loop
     # tripped a "loop stopped before Future completed" teardown that rolled back the ingest.
-    sittings = asyncio.run(_fetch_verbatims(cache, start.date(), end_date))
-    typer.echo(f"Fetched {len(sittings)} sittings between {start.date()} and {end_date}.")
+    sittings = asyncio.run(_fetch_verbatims(cache, start_date, end_date))
+    typer.echo(f"Fetched {len(sittings)} sittings between {start_date} and {end_date}.")
     if cache_only:
         return
     with db.connect() as conn:
         n = _ingest_verbatims(conn, sittings, no_lemma=no_lemma)
-        conn.commit()
         if n and not no_lemma:
-            db.refresh_signatures(conn)  # new lemmas landed -> refresh signature words
-            conn.commit()
+            terms = parliament.published_terms(conn)
+            for number in {
+                parliament.term_for_day(terms, date.fromisoformat(s["date"][:10])) for s in sittings
+            }:
+                db.refresh_signatures(conn, number)
+        if scheduled:
+            parliament.mark_complete(conn, "verbatims", end_date)
     typer.echo(f"Indexed {n} speeches.")
 
 
@@ -629,10 +799,16 @@ def _year_windows(start: date, end: date):
 
 async def _refresh_speeches() -> None:
     cache = ApiVoteCache()
-    end = date.today()
+    with db.connect() as conn:
+        term = parliament.published_terms(conn)[-1]
+    end = parliament.today()
+    start = term["started_on"] or term["declared_on"]
+    if start > end:
+        typer.echo("Awaiting the first sitting.")
+        return
     merged: dict[str, dict] = {}
     async with ApiClient() as client:
-        for lo, hi in _year_windows(_TERM_START, end):
+        for lo, hi in _year_windows(start, end):
             for m in await client.get_json(
                 "/api/statistics/speeches/plenary",
                 {"startDate": lo.isoformat(), "endDate": hi.isoformat(), "lang": "et"},
@@ -644,9 +820,9 @@ async def _refresh_speeches() -> None:
                 for k in ("speeches", "questions", "procedural", "total"):
                     acc[k] += m.get(k) or 0
     raw = list(merged.values())
-    cache.write_speeches(raw)
+    cache.write_speeches(raw, term["number"])
     with db.connect() as conn:
-        n = _ingest_speech_stats(conn, raw, _TERM_START, end)
+        n = _ingest_speech_stats(conn, raw, term["number"], start, end)
         conn.commit()
     typer.echo(f"Speech stats: {n} members of {len(raw)} ingested.")
 
@@ -680,94 +856,86 @@ async def _refresh_draft_outcomes(refresh: bool) -> None:
     typer.echo(f"Draft outcomes: {n} bills ({fetched} fetched, rest from cache).")
 
 
-_ELECTION_FILES = ("RESULTS", "ELECTION_CANDIDATES")
-
-
-def _write_election_results(conn, candidates, election_code: str) -> tuple[int, int]:
-    """Match candidates to members by name+DOB and upsert one row per member. Returns
-    (elected_matched, substitute_matched).
-
-    Elected candidates win priority (an MP elected outright is never recorded as a substitute)
-    and may use a unique-DOB fallback for name mismatches (nickname / surname change) -- safe
-    because the elected set is small. Non-elected candidates match by name+DOB ONLY: the full
-    candidate pool is ~1000, so a DOB fallback there could hijack a member via a shared birthday.
-    """
-    by_name_dob = db.member_name_dob_to_id(conn)
-    by_unique_dob = db.member_unique_dob_to_id(conn)
-    # How many candidates share each DOB -- a DOB unique in the whole candidate pool can't
-    # hijack the wrong member, so it's a safe fallback key even for non-elected candidates.
-    cand_dob_counts = Counter(r.dob for r in candidates if r.dob)
-    chosen: dict[int, object] = {}
-    # Elected first so they take precedence over any same-member non-elected candidacy.
-    for r in sorted(candidates, key=lambda r: not r.elected):
-        if not r.dob:
+def _replay_elections(conn, *, skip_stale: bool = False) -> None:
+    cache = ElectionCache()
+    for code in elections.ELECTIONS:
+        candidates = cache.read(code, "ELECTION_CANDIDATES")
+        if not candidates:
             continue
-        mid = by_name_dob.get((r.norm_name, r.dob))
-        # DOB fallback for name mismatches (nickname / surname change, e.g. "Raul-Stig Rästa"
-        # the member knows as "Stig Rästa"). Safe when the DOB is unique among members; for
-        # non-elected candidates also require it unique among candidates (the pool is ~1000, so
-        # a shared birthday could otherwise mis-map). by_unique_dob already enforces member side.
-        if mid is None and (r.elected or cand_dob_counts[r.dob] == 1):
-            mid = by_unique_dob.get(r.dob)
-        if mid is None or mid in chosen:
-            continue
-        chosen[mid] = r
-    for mid, r in chosen.items():
-        db.upsert_election_result(
-            conn, member_id=mid, election_code=election_code, party_code=r.party_code,
-            district_number=r.district_number, personal_votes=r.personal_votes,
-            quota=r.quota, elected=r.elected, mandate_type=r.mandate_type,
-        )
-    # Elected candidates who matched NO member never took their seat (declined to stay minister/
-    # MEP/mayor -- e.g. Kõlvart). Persist them as election_candidates so the site can show
-    # "would've been in but isn't". Non-elected (the low-vote long tail) are not stored.
-    matched = set(chosen.values())
-    for r in candidates:
-        if r.elected and r not in matched and r.app_id:
-            db.upsert_election_candidate(
-                conn, election_code=election_code, app_id=int(r.app_id), forename=r.forename,
-                surname=r.surname, party_code=r.party_code, district_number=r.district_number,
-                personal_votes=r.personal_votes, mandate_type=r.mandate_type,
-            )
-    elected = sum(1 for r in chosen.values() if r.elected)
-    return elected, len(chosen) - elected
+        release = elections.read_release(code, candidates, cache.read(code, "RESULTS"))
+        if skip_stale:
+            old = conn.execute(
+                "SELECT candidates_hash,results_hash FROM election_releases WHERE election_code=%s",
+                (code,),
+            ).fetchone()
+            if old and (old["candidates_hash"], old["results_hash"]) != (
+                release.candidate_hash,
+                release.result_hash,
+            ):
+                continue
+        elections.publish(conn, release)
 
 
 @app.command()
 def election(
-    election_code: str = typer.Option("RK_2023", help="RIA election code, e.g. RK_2023."),
-    refresh: bool = typer.Option(False, "--refresh", help="Re-fetch even if cached."),
+    election_code: str = typer.Option("RK_2027", help="RIA election code."),
+    pending_only: bool = typer.Option(False, "--pending-only", help="Skip published terms."),
+    refresh: bool = typer.Option(False, "--refresh", help="Download a fresh snapshot."),
 ) -> None:
-    """Ingest per-MP personal votes + mandate type from the RIA election open data."""
-    asyncio.run(_refresh_election(election_code, refresh))
+    """Publish candidates before results exist, then publish verified count updates."""
+    if election_code not in elections.ELECTIONS:
+        raise typer.BadParameter("Unsupported election code")
+    if pending_only:
+        with db.connect() as conn:
+            if any(
+                row["election_code"] == election_code for row in parliament.published_terms(conn)
+            ):
+                typer.echo("Declaration verified. Skipping scheduled election poll.")
+                return
+    try:
+        asyncio.run(_refresh_election(election_code, refresh))
+    except Exception:
+        if refresh:
+            with db.connect() as conn:
+                elections.record_poll(conn, election_code, False)
+        raise
 
 
 async def _refresh_election(election_code: str, refresh: bool) -> None:
     import httpx
 
     cache = ElectionCache()
-    base = f"https://opendata.valimised.ee/api/{election_code}"
-    ua = (
-        "parteidistsipliin-scraper/0.2 "
-        "(+https://github.com/antononlahe/parteidistsipliin; RIA avaandmed)"
-    )
-    async with httpx.AsyncClient(timeout=30.0, headers={"User-Agent": ua}) as client:
-        for i, file in enumerate(_ELECTION_FILES):
-            if refresh or cache.read(election_code, file) is None:
-                if i:
-                    await asyncio.sleep(1.0)  # 1 req/s politeness
-                resp = await client.get(f"{base}/{file}.xml")
-                resp.raise_for_status()
-                cache.write(election_code, file, resp.text)
-    results = parse_election(
-        cache.read(election_code, "RESULTS"), cache.read(election_code, "ELECTION_CANDIDATES")
-    )
+    candidates = cache.read(election_code, "ELECTION_CANDIDATES")
+    results = cache.read(election_code, "RESULTS")
+    download = refresh or not candidates
+    if download:
+        base = f"https://opendata.valimised.ee/api/{election_code}"
+        async with httpx.AsyncClient(
+            timeout=30, headers={"User-Agent": "riigikogulased.zatkin.ee/1.0"}
+        ) as client:
+            response = await client.get(f"{base}/ELECTION_CANDIDATES.xml")
+            response.raise_for_status()
+            candidates = response.text
+            await asyncio.sleep(1.0)
+            # A candidate-only release is normal before polls close. The
+            # provider lists published files and can reject a premature URL.
+            directory = await client.get(f"{base}/")
+            directory.raise_for_status()
+            results = None
+            if "RESULTS.xml" in directory.text:
+                await asyncio.sleep(1.0)
+                response = await client.get(f"{base}/RESULTS.xml")
+                response.raise_for_status()
+                results = response.text
+    release = elections.read_release(election_code, candidates, results)
     with db.connect() as conn:
-        elected, substitutes = _write_election_results(conn, results, election_code)
-        conn.commit()
+        changed = elections.publish(conn, release)
+        if download:
+            cache.archive(election_code, candidates, results)
+            elections.record_poll(conn, election_code, True)
     typer.echo(
-        f"Election {election_code}: {len(results)} candidates parsed; "
-        f"matched {elected} elected + {substitutes} substitutes to members."
+        f"{election_code}: {len(release.people)} candidates, "
+        f"{len(release.results)} results, {changed} rows published."
     )
 
 
@@ -785,7 +953,8 @@ def kuluhuvitised() -> None:
         name_to_id = db.member_norm_name_to_id(conn)
         total = matched = 0
         unmatched: list[str] = []
-        for year in (2023, 2024, 2025):
+        for path in sorted(_EXPENSE_DIR.glob("koond_????.csv")):
+            year = int(path.stem.split("_")[1])
             koond = (_EXPENSE_DIR / f"koond_{year}.csv").read_text(encoding="utf-8")
             liikide = (_EXPENSE_DIR / f"liikide_{year}.csv").read_text(encoding="utf-8")
             for r in parse_expense_year(koond, liikide, year):
@@ -795,11 +964,48 @@ def kuluhuvitised() -> None:
                     unmatched.append(f"{r.raw_name} ({year})")
                     continue
                 db.upsert_member_expense(
-                    conn, member_id=mid, year=year, limit_eur=r.limit_eur,
-                    spent_eur=r.spent_eur, breakdown=r.breakdown,
+                    conn,
+                    member_id=mid,
+                    year=year,
+                    limit_eur=r.limit_eur,
+                    spent_eur=r.spent_eur,
+                    breakdown=r.breakdown,
                 )
                 matched += 1
         conn.commit()
     typer.echo(f"Kuluhüvitised: {matched}/{total} rows matched to members.")
     if unmatched:
         typer.echo(f"  unmatched ({len(unmatched)}): {', '.join(unmatched)}")
+
+
+@app.command()
+def compact_speeches(
+    batch_size: int = typer.Option(250, min=1, max=2000),
+    after: int = typer.Option(0, min=0),
+    limit: int = typer.Option(0, min=0, help="Max speeches to check. Zero checks all."),
+) -> None:
+    """Replace legacy vectors in small transactions only after an exact vector comparison."""
+    updated = checked = 0
+    with db.connect() as conn:
+        while not limit or checked < limit:
+            rows = conn.execute(
+                """SELECT id,text FROM member_speeches WHERE id>%s AND search IS NOT NULL
+                     ORDER BY id LIMIT %s""",
+                (after, min(batch_size, limit - checked) if limit else batch_size),
+            ).fetchall()
+            conn.commit()
+            if not rows:
+                break
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """UPDATE member_speeches SET lemma_text=%(lemma)s,search=NULL
+                       WHERE id=%(id)s AND text=%(text)s
+                       AND search=to_tsvector('simple',%(lemma)s)""",
+                    [{**r, "lemma": lemmatize(r["text"])} for r in rows],
+                )
+                updated += cur.rowcount
+            conn.commit()
+            checked += len(rows)
+            after = rows[-1]["id"]
+            typer.echo(f"Through ID {after}: compacted {updated}/{checked}.")
+    typer.echo(f"Kept {checked - updated} changed or non-matching vectors.")

@@ -66,16 +66,16 @@ describe("sortRows by election votes", () => {
 
 describe("mandateKey", () => {
   it("elected -> lowercased mandate type", () => {
-    expect(mandateKey({ elected: true, mandateType: "PERSONAL", active: true })).toBe("personal");
-    expect(mandateKey({ elected: true, mandateType: "DISTRICT", active: true })).toBe("district");
-    expect(mandateKey({ elected: true, mandateType: null, active: true })).toBe("personal");
+    expect(mandateKey({ elected: true, mandateType: "PERSONAL", confirmed: true })).toBe("personal");
+    expect(mandateKey({ elected: true, mandateType: "DISTRICT", confirmed: true })).toBe("district");
+    expect(mandateKey({ elected: true, mandateType: null, confirmed: true })).toBeNull();
   });
-  it("non-elected -> substitute if sitting, notElected if gone", () => {
-    expect(mandateKey({ elected: false, mandateType: null, active: true })).toBe("substitute");
-    expect(mandateKey({ elected: false, mandateType: null, active: false })).toBe("notElected");
+  it("non-elected -> substitute with confirmed service only", () => {
+    expect(mandateKey({ elected: false, mandateType: null, confirmed: true })).toBe("substitute");
+    expect(mandateKey({ elected: false, mandateType: null, confirmed: false })).toBe("notElected");
   });
   it("no recorded result -> null", () => {
-    expect(mandateKey({ elected: null, mandateType: null, active: true })).toBeNull();
+    expect(mandateKey({ elected: null, mandateType: null, confirmed: true })).toBeNull();
   });
 });
 

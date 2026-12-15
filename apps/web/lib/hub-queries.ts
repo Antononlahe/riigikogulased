@@ -236,8 +236,8 @@ function pickRow(
 async function mandateRows(): Promise<HubRow[]> {
   const { rows } = await pool.query(`
     SELECT ${HUB_ROW_COLS}, r.personal_votes::int AS value
-    FROM member_election_results r
-    JOIN members m ON m.id = r.member_id
+    FROM web_election_results r
+    JOIN web_members m ON m.id = r.member_id
     LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
     WHERE m.active AND r.elected
     ORDER BY r.personal_votes DESC`);
@@ -258,7 +258,7 @@ async function mandate(): Promise<HighlightPair> {
 async function veteranRows(): Promise<HubRow[]> {
   const { rows } = await pool.query(`
     SELECT ${HUB_ROW_COLS}, m.parliament_seniority_days AS value
-    FROM members m
+    FROM web_members m
     LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
     WHERE m.active AND m.parliament_seniority_days IS NOT NULL
     ORDER BY m.parliament_seniority_days DESC`);
@@ -280,8 +280,8 @@ async function veteran(): Promise<HighlightPair> {
 async function signatureWordRow(): Promise<(HubRow & { lemma: string }) | undefined> {
   const { rows } = await pool.query(`
     SELECT ${HUB_ROW_COLS}, st.lemma
-    FROM signature_terms st
-    JOIN members m ON m.id = st.scope_id
+    FROM web_signature_terms st
+    JOIN web_members m ON m.id = st.scope_id
     LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
     WHERE st.scope_kind = 'member' AND st.rank = 1 AND m.active
     ORDER BY st.score DESC
@@ -309,8 +309,8 @@ async function signatureWord(): Promise<WordHighlight | null> {
 async function joinerRows(): Promise<HubRow[]> {
   const { rows } = await pool.query(`
     SELECT ${HUB_ROW_COLS}, count(*)::int AS value
-    FROM member_caucuses mc
-    JOIN members m ON m.id = mc.member_id
+    FROM web_caucuses mc
+    JOIN web_members m ON m.id = mc.member_id
     LEFT JOIN member_current_party mcp ON mcp.member_id = m.id
     GROUP BY m.id, m.full_name, m.slug, mcp.party_short_name, m.photo_thumb_path
     ORDER BY value DESC, m.full_name`);

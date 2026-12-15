@@ -9,8 +9,6 @@ import { SpeechSearch } from "@/components/speech-search";
 import { getSpeechLeaderboard } from "@/lib/speeches-queries";
 import type { SpeakerRow } from "@/lib/speeches";
 
-export const revalidate = 86400; // daily; data refreshes once/day via the scraper cron
-
 export default async function StatisticsPage({
   params,
 }: {

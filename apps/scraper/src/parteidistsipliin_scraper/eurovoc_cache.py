@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
+
+from parteidistsipliin_scraper.archive import compact_json, save_gzip
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "cache" / "api"
 
@@ -34,7 +37,10 @@ class EurovocCache:
         return self._read(self.eurovoc_dir / f"microthes-{etid}-{lang}.json")
 
     def write_draft(self, draft_uuid: str, raw: dict) -> None:
-        self._write(self.drafts_dir / f"{draft_uuid}.json", raw)
+        save_gzip(self.drafts_dir / f"{draft_uuid}.json.gz", compact_json(raw))
 
     def read_draft(self, draft_uuid: str):
+        path = self.drafts_dir / f"{draft_uuid}.json.gz"
+        if path.exists():
+            return json.loads(gzip.decompress(path.read_bytes()))
         return self._read(self.drafts_dir / f"{draft_uuid}.json")

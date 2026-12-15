@@ -3,9 +3,6 @@ import type { NonSittingCandidate } from "@/lib/election-queries";
 import { PartyBadge } from "@/components/party-badge";
 import { ScrollableTable } from "@/components/ui/scrollable-table";
 
-// People who won a mandate in 2023 but never took their Riigikogu seat (declined to stay a
-// minister / MEP / mayor -- e.g. Mihhail Kõlvart). They have no member page, so names are plain
-// text. Ranked by personal votes. Source: RIA election open data (election_candidates).
 export async function NonSitting({ rows }: { rows: NonSittingCandidate[] }) {
   const t = await getTranslations("nonSitting");
   const te = await getTranslations("memberDetail.election");

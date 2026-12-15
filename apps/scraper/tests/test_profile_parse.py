@@ -139,7 +139,9 @@ def test_higher_ed_institutions():
         "Rootsi Kaitseakadeemia (Försvarshögskolan, Stockholm) 1999–2001"
     ) == ["Rootsi Kaitseakadeemia (Försvarshögskolan, Stockholm)"]
     # a top-level comma (field of study before the year) IS a cut point
-    assert higher_ed_institutions("Jyväskylä Ülikool, filosoofiadoktor 2010") == ["Jyväskylä Ülikool"]
+    assert higher_ed_institutions("Jyväskylä Ülikool, filosoofiadoktor 2010") == [
+        "Jyväskylä Ülikool"
+    ]
     # a secondary school named "Kolledž" is not higher ed; the real uni in the string still counts
     assert higher_ed_institutions(
         "Tallinna Inglise Kolledž (endine 7. Keskkool) 1964; Tallinna Ülikool 1969"
