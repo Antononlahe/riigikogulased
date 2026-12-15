@@ -80,3 +80,15 @@ def test_sitting_type_of():
     assert sitting_type_of("XV Riigikogu, III istungjärk, täiskogu täiendav istung") == "taiendav"
     assert sitting_type_of("Ukraina presidendi kõne") == "eri"
     assert sitting_type_of(None) == "eri"
+
+
+def test_edited_transcript_replaces_cached_revision(tmp_path):
+    from parteidistsipliin_scraper.verbatim_cache import VerbatimCache
+
+    cache = VerbatimCache(tmp_path)
+    old = {"link": "https://stenogrammid.riigikogu.ee/202606111000", "title": "Original"}
+    new = {**old, "title": "Corrected"}
+    assert cache.write_sitting(old)
+    assert not cache.write_sitting(old)
+    assert cache.write_sitting(new)
+    assert cache.read_all() == [new]

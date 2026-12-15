@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from datetime import date
 
@@ -101,11 +102,18 @@ def verify(conn, start: date, end: date, official: dict | None, *, speeches: boo
                 raise ValueError(f"Wrong transcript term on {day}")
             speakers = serving_speakers(names[number], windows, number, day)
             for r in parse_sitting(sitting, speakers):
-                archived[r.speech_key] = (day, number, r.member_id)
+                archived[r.speech_key] = (
+                    day,
+                    number,
+                    r.member_id,
+                    hashlib.sha256(r.text.encode()).hexdigest(),
+                )
         stored = {
-            r["speech_key"]: (r["sitting_date"], r["term_number"], r["member_id"])
+            r["speech_key"]: (r["sitting_date"], r["term_number"], r["member_id"], r["digest"])
             for r in conn.execute(
-                """SELECT speech_key,sitting_date,term_number,member_id FROM searchable_speeches
+                """SELECT speech_key,sitting_date,term_number,member_id,
+                          encode(sha256(convert_to(text,'UTF8')),'hex') AS digest
+                   FROM searchable_speeches
                        WHERE sitting_date BETWEEN %s AND %s""",
                 (start, end),
             )
@@ -123,6 +131,7 @@ def status(conn, cache: ApiVoteCache) -> dict:
     report = conn.execute(
         """SELECT (SELECT max(version) FROM schema_migrations) AS schema_version,
            (SELECT count(*) FROM members WHERE active) AS active_members,
+           pg_total_relation_size('member_speeches') AS speech_storage_bytes,
            (SELECT count(*) FROM member_speeches) AS speeches,
            (SELECT max(sitting_date) FROM member_speeches) AS latest_transcript,
            (SELECT max(period_end) FROM member_speech_stats) AS latest_speech_stats,
@@ -148,4 +157,13 @@ def status(conn, cache: ApiVoteCache) -> dict:
             r["source"]: r["through_date"]
             for r in conn.execute("SELECT source,through_date FROM import_progress")
         }
+    if report["schema_version"] >= "0032":
+        report.update(
+            conn.execute(
+                """SELECT count(*) FILTER (WHERE superseded) AS superseded_speeches,
+                      count(*) FILTER (WHERE search IS NOT NULL) AS legacy_vectors,
+                      (SELECT count(*) FROM searchable_speeches) AS searchable_speeches
+               FROM member_speeches"""
+            ).fetchone()
+        )
     return report

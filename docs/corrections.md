@@ -26,3 +26,10 @@ This local replay uses the public archive from 10 April 2023 through the 15 Dece
 The [service file](../apps/scraper/cache/api/service/15.json) contains dates from each parliamentary profile's membership roles. Intervals end on the first day outside service. Role changes with no break form a continuous period. Entries outside service remain in the compressed source archive. Existing database rows outside service are excluded from the public views and remain recoverable.
 
 The [2023 link file](../apps/scraper/cache/election/RK_2023/verified-members.json) contains only public identifiers and the candidate report digest. We checked 28 missing biography links against a unique full name and birth date. Three additional name variants matched by name history or shortened given names, birth date and electoral district. No additional birth dates or contact details are needed in this file. A changed candidate report invalidates these links. Explicit operator reviews take priority.
+
+
+## 15 December 2026 follow-up
+
+The [release](https://github.com/Antononlahe/riigikogulased/actions/runs/49529794898) confirmed the live XV backfill from 2,284 to 2,532 votes. The [same-day refresh](https://github.com/Antononlahe/riigikogulased/actions/runs/49531734261) brought the total to 2,534 votes and 221,461 ballots.
+
+The [official transcripts](https://api.riigikogu.ee/api/steno/verbatims) for 2 September through 15 October contained revisions across 21 sittings. Comparing the restored identifiers with the API and archive at `8a7d85f` showed 1,273 earlier versions and 940 edits that kept the same speech key. One further text change appeared on 17 February. A local replay with the earlier identifiers reduced the public count through 14 December from 74,689 to 73,416. A second replay changed zero rows. The final day remains provisional.

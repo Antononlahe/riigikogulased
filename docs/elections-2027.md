@@ -26,9 +26,11 @@ The database job needs the existing `DATABASE_URL` Actions secret and a role wit
 
 ## Scraper monitoring
 
-The daily job runs at 05:23 UTC and catches up from its stored progress with a three-day overlap. A twice-monthly workflow renews schedules via GitHub's API. It preserves manually disabled workflows. If all schedules lapse, re-enable them in Actions. Check the latest successful run even when a workflow is active.
+The daily job runs at 05:23 UTC and catches up from its stored progress. It revisits three days of votes and fourteen days of transcripts. A twice-monthly workflow renews schedules via GitHub's API. It preserves manually disabled workflows. If all schedules lapse, re-enable them in Actions. Check the latest successful run even when a workflow is active.
 
 Run the **Scheduled scrape** workflow with `status` for a read-only report. Use `daily` to catch up from a missed schedule. Use `repair-transcripts` for historical gaps. This replays the committed transcript archive, skips already indexed entries and recalculates signatures if it adds speeches. Use an explicit backfill for older vote gaps outside the committed archive. A parliamentary recess may have no votes. Check the successful import dates as well as the latest published entries.
+
+The parliamentary API edits transcripts after first publication. A fresh indexed import can retire old speech keys for a completed day within the same sitting, date and term. It keeps earlier rows for audit. Public counts and searches use the accepted version. The importer checks both ends of the previous time range, requires at least 95% of the earlier times in the full speech feed and 90% among indexed MP entries. These checks detect substantial truncation. An incomplete revision stops the transaction. Review the official transcript and retry the affected range with `verbatims --from YYYY-MM-DD --to YYYY-MM-DD`. The current day remains provisional. Cached replays and no-lemma imports cannot retire entries.
 
 ## Manual maintenance and diagnostics
 
@@ -46,7 +48,7 @@ uv run --frozen --extra nlp parteidistsipliin-scraper kuluhuvitised
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f ../../packages/db/reconcile.sql
 ```
 
-Migration 0028 removes only the verified duplicate, with a two-second lock wait. On a busy installation an operator can first remove the verified extra copy using `DROP INDEX CONCURRENTLY public.member_speeches_text_trgm_idx` in autocommit. Migration 0029 adds term and ballot history and refreshes the alignment cache. Migration 0030 introduces releases, candidacies and the 100-day review. Migration 0031 builds a new expression index before retiring the legacy FTS index and applies service dates to transcript searches and the 100-day comparison. The last three migrations take locks. Allow space for both FTS indexes, the ballot update, temporary files and WAL. Review [the measurements](storage.md) before compacting legacy rows.
+Migration 0028 removes only the verified duplicate, with a two-second lock wait. On a busy installation an operator can first remove the verified extra copy using `DROP INDEX CONCURRENTLY public.member_speeches_text_trgm_idx` in autocommit. Migration 0029 adds term and ballot history and refreshes the alignment cache. Migration 0030 introduces releases, candidacies and the 100-day review. Migration 0031 builds a new expression index before retiring the legacy FTS index and applies service dates to transcript searches and the 100-day comparison. Migration 0032 adds a flag for superseded transcript versions and filters public views. The migrations take locks. Allow space for both FTS indexes, the ballot update, temporary files and WAL. Review [the measurements](storage.md) before compacting legacy rows.
 
 ## Backup and recovery
 
@@ -82,11 +84,11 @@ uv run --frozen --extra nlp parteidistsipliin-scraper verify-archive --from 2023
 uv run --frozen --extra nlp parteidistsipliin-scraper verify-archive --from 2023-04-10 --to "$TRANSCRIPT_END" --speeches
 ```
 
-The online check compares the official voting list with archived and stored UUIDs, terms and session links. Speech verification compares archived and stored speech keys, dates and speaker IDs. Independently check the official sitting list and transcript coverage. Reconcile unmatched expense names, vote totals and historical substitutions manually before certifying a baseline. Annual 2027 expenses remain outside term rankings until period-level figures are available. The archive uses the corrected attendance denominator for members and factions. Both exclude roll calls and agenda approval. A neutral ballot counts as present.
+The online check compares the official voting list with archived and stored UUIDs, terms and session links. Speech verification compares archived and stored speech keys, dates, speaker IDs and SHA-256 digests of the full text. Independently check the official sitting list and transcript coverage. Reconcile unmatched expense names, vote totals and historical substitutions manually before certifying a baseline. Annual 2027 expenses remain outside term rankings until period-level figures are available. The archive uses the corrected attendance denominator for members and factions. Both exclude roll calls and agenda approval. A neutral ballot counts as present.
 
 The [December XV baseline](corrections.md) records the verified snapshot. Refresh members after repairing votes to import service history for newly discovered MPs. The official roster provides current start dates. The first snapshot where someone is missing can only approximate a departure until the parliamentary record confirms the end date. Verify later changes against individual membership histories. Service intervals include the start date and exclude the end date. Records for people with ballot evidence but no dated service information remain provisional. Review them before signing off.
 
-Store a private dated copy of `reconcile.sql` output, the dump, the raw source archive, Git revision and SHA-256 checksums. Preserve a new version for every correction. Record the date, term, affected source IDs, reason, official evidence and before/after totals in the [correction log](corrections.md). Scraping retries a three-day overlap from each last successful date. The first run after migration can resume from the latest stored event. A successful empty range can advance a watermark. Use explicit backfills for older gaps.
+Store a private dated copy of `reconcile.sql` output, the dump, the raw source archive, Git revision and SHA-256 checksums. Preserve a new version for every correction. Record the date, term, affected source IDs, reason, official evidence and before/after totals in the [correction log](corrections.md). Scraping retries three days of votes and fourteen days of transcripts from the last successful date. The first run after migration can resume from the latest stored event. A successful empty range can advance a watermark. Use explicit backfills for older gaps.
 
 ## Candidate period and the count
 

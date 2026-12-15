@@ -370,3 +370,90 @@ def test_backfill_never_activates_a_historical_voter(conn):
     write_voting(conn, vote, WriteContext(roster_number=15))
     assert conn.execute("SELECT active FROM members").fetchone()["active"]
     assert conn.execute("SELECT active FROM web_members").fetchone()["active"]
+
+
+def _transcript(text, *, link="202306101200"):
+    return {
+        "date": "2023-06-10",
+        "membership": 15,
+        "link": "https://stenogrammid.riigikogu.ee/" + link,
+        "agendaItems": [
+            {
+                "events": [
+                    {
+                        "type": "SPEECH",
+                        "speaker": "A",
+                        "date": "2023-06-10T09:00:00+00:00",
+                        "text": text,
+                    }
+                ]
+            }
+        ],
+    }
+
+
+def test_transcript_revisions_are_reversible_and_scoped(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    old = _transcript("School " * 20)
+    other = _transcript("School " * 20, link="202306101400")
+    new = _transcript("University " * 20)
+    calls = []
+
+    def lemma(text):
+        calls.append(text)
+        return text.lower()
+
+    monkeypatch.setattr(cli, "lemmatize", lemma)
+    ingest = cli._ingest_verbatims
+    assert ingest(conn, [old, other], no_lemma=False, fresh=True) == 2
+    assert ingest(conn, [new], no_lemma=False, fresh=True) == 2
+    assert ingest(conn, [new], no_lemma=False, fresh=True) == 0
+    assert conn.execute("SELECT count(*) n FROM member_speeches").fetchone()["n"] == 3
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 2
+    assert conn.execute("""SELECT count(*) n FROM attributed_speeches
+        WHERE search @@ plainto_tsquery('simple','school')""").fetchone()["n"] == 1
+    # A cached copy and a no-lemma maintenance pass cannot re-activate a stale revision.
+    assert ingest(conn, [old], no_lemma=False) == 0
+    assert ingest(conn, [old], no_lemma=True, fresh=True) == 0
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 2
+    assert ingest(conn, [old], no_lemma=False, fresh=True) == 2
+    assert conn.execute("""SELECT count(*) n FROM web_speeches
+        WHERE search @@ plainto_tsquery('simple','school')""").fetchone()["n"] == 2
+    assert len(calls) == 4
+
+
+def test_incomplete_or_failed_revision_leaves_previous_speeches(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    old = _transcript("School " * 20)
+    monkeypatch.setattr(cli, "lemmatize", lambda text: "school")
+    cli._ingest_verbatims(conn, [old], no_lemma=False, fresh=True)
+    incomplete = _transcript("Another " * 20)
+    incomplete["agendaItems"][0]["events"][0]["date"] = "2023-06-10T09:30:00+00:00"
+    with pytest.raises(ValueError, match="Incomplete transcript"), conn.transaction():
+        cli._ingest_verbatims(conn, [incomplete], no_lemma=False, fresh=True)
+
+    def fail(_):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(cli, "lemmatize", fail)
+    with pytest.raises(RuntimeError, match="interrupted"), conn.transaction():
+        cli._ingest_verbatims(conn, [_transcript("Revised " * 20)], no_lemma=False, fresh=True)
+    current = conn.execute("SELECT text FROM web_speeches").fetchall()
+    assert current == [{"text": ("School " * 20).strip()}]
+
+
+def test_transcript_revision_after_key_prefix_and_live_sitting(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    monkeypatch.setattr(cli, "lemmatize", lambda text: text.lower())
+    monkeypatch.setattr(terms, "today", lambda: date(2023, 6, 10))
+    start = "A" * 81
+    ingest = cli._ingest_verbatims
+    assert ingest(conn, [_transcript(start + " old")], no_lemma=False, fresh=True) == 1
+    assert ingest(conn, [_transcript(start + " new")], no_lemma=False, fresh=True) == 1
+    assert conn.execute("SELECT text FROM web_speeches").fetchall() == [{"text": start + " new"}]
+    different = _transcript("Another " * 20)
+    assert ingest(conn, [different], no_lemma=False, fresh=True) == 1
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 2
+    monkeypatch.setattr(terms, "today", lambda: date(2023, 6, 11))
+    assert ingest(conn, [different], no_lemma=False, fresh=True) == 1
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 1

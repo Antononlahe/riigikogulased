@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 from dotenv import load_dotenv
 
-from parteidistsipliin_scraper import coverage, db, elections
+from parteidistsipliin_scraper import coverage, db, elections, revisions
 from parteidistsipliin_scraper import terms as parliament
 from parteidistsipliin_scraper.api_cache import ApiVoteCache
 from parteidistsipliin_scraper.api_client import ApiClient
@@ -693,9 +693,15 @@ def _month_ranges(start: date, end: date):
 
 
 def _ingest_verbatims(
-    conn, sittings: list[dict], *, no_lemma: bool, chunk: int = 500, indexed: set[str] | None = None
+    conn,
+    sittings: list[dict],
+    *,
+    no_lemma: bool,
+    chunk: int = 500,
+    indexed: set[str] | None = None,
+    fresh: bool = False,
 ) -> int:
-    """Parse sittings -> member speeches, lemmatise, bulk-upsert. Returns speeches written.
+    """Parse, lemmatise and upsert. Returns the number of row changes, including revisions.
 
     Writes are batched (chunked executemany) rather than one round-trip per speech: at ~5k
     speeches a remote per-row insert is dominated by ~100ms RTT each.
@@ -703,6 +709,13 @@ def _ingest_verbatims(
     terms = parliament.published_terms(conn)
     by_term = {t["number"]: coverage.speaker_names(conn, t["number"]) for t in terms}
     windows = coverage.service_windows(conn)
+    today = parliament.today()
+    reconcile = fresh and not no_lemma
+    existing = (
+        revisions.indexed_texts(conn, {date.fromisoformat(s["date"][:10]) for s in sittings})
+        if reconcile and sittings
+        else {}
+    )
     batch: list[tuple] = []
     n = 0
     for sitting in sittings:
@@ -711,10 +724,17 @@ def _ingest_verbatims(
         if sitting.get("membership") not in (None, number):
             raise ValueError(f"Transcript on {day} conflicts with the published term")
         speakers = coverage.serving_speakers(by_term[number], windows, number, day)
-        for rec in parse_sitting(sitting, speakers):
+        records = parse_sitting(sitting, speakers)
+        if reconcile and day < today:
+            n += revisions.reconcile(conn, number, day, sitting, records)
+        for rec in records:
             if indexed is not None and rec.speech_key in indexed:
                 continue
-            lemmas = None if no_lemma else lemmatize(rec.text)
+            previous = existing.get(rec.speech_key)
+            same_text = previous and revisions.unchanged(rec, previous)
+            if same_text and revisions.same_metadata(rec, previous, number):
+                continue
+            lemmas = None if no_lemma or same_text else lemmatize(rec.text)
             batch.append(
                 (
                     rec.member_id,
@@ -774,19 +794,21 @@ def verbatims(
         start_date = start.date()
     elif scheduled:
         with db.connect() as conn:
-            start_date = parliament.overlap_start(conn, "verbatims", end_date)
+            start_date = parliament.overlap_start(conn, "verbatims", end_date, days=14)
     else:
         raise typer.BadParameter("--from is required for a manual range")
     cache = VerbatimCache()
     # Fetch is async (rate-limited API); the long lemmatise+DB ingest is plain synchronous
     # and runs OUTSIDE asyncio.run -- running ~25 min of blocking work inside the event loop
     # tripped a "loop stopped before Future completed" teardown that rolled back the ingest.
-    sittings = asyncio.run(_fetch_verbatims(cache, start_date, end_date))
+    sittings = asyncio.run(_fetch_verbatims(start_date, end_date))
     typer.echo(f"Fetched {len(sittings)} sittings between {start_date} and {end_date}.")
     if cache_only:
+        for sitting in sittings:
+            cache.write_sitting(sitting)
         return
     with db.connect() as conn:
-        n = _ingest_verbatims(conn, sittings, no_lemma=no_lemma)
+        n = _ingest_verbatims(conn, sittings, no_lemma=no_lemma, fresh=True)
         if n and not no_lemma:
             terms = parliament.published_terms(conn)
             for number in {
@@ -795,10 +817,13 @@ def verbatims(
                 db.refresh_signatures(conn, number)
         if scheduled:
             parliament.mark_complete(conn, "verbatims", end_date)
-    typer.echo(f"Indexed {n} speeches.")
+    for sitting in sittings:
+        cache.write_sitting(sitting)
+    typer.echo(f"Applied {n} transcript changes.")
 
 
-async def _fetch_verbatims(cache: VerbatimCache, start: date, end: date) -> list[dict]:
+async def _fetch_verbatims(start: date, end: date) -> list[dict]:
+    seen = set()
     sittings: list[dict] = []
     async with ApiClient() as client:
         for lo, hi in _month_ranges(start, end):
@@ -806,7 +831,11 @@ async def _fetch_verbatims(cache: VerbatimCache, start: date, end: date) -> list
                 "/api/steno/verbatims", {"startDate": lo.isoformat(), "endDate": hi.isoformat()}
             )
             for sitting in raw:
-                cache.write_sitting(sitting)
+                link = sitting.get("link")
+                day = date.fromisoformat(sitting["date"][:10])
+                if not link or link in seen or not lo <= day <= hi:
+                    raise ValueError(f"Unexpected or duplicate transcript on {day}")
+                seen.add(link)
                 sittings.append(sitting)
     return sittings
 

@@ -12,8 +12,8 @@ SET LOCAL rk.term = '15';
 DO $check$
 BEGIN
 IF (SELECT count(*) FROM public.schema_migrations
-    WHERE version IN ('0028', '0029', '0030', '0031')) <> 4 THEN
-    RAISE EXCEPTION 'HOLD - migrations 0028 through 0031 are not all recorded.';
+    WHERE version IN ('0028', '0029', '0030', '0031', '0032')) <> 5 THEN
+    RAISE EXCEPTION 'HOLD - migrations 0028 through 0032 are not all recorded.';
 END IF;
 
 IF EXISTS (
