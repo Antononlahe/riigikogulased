@@ -113,3 +113,39 @@ def verify(conn, start: date, end: date, official: dict | None, *, speeches: boo
         compare("transcript archive vs database", archived, stored)
         report["speeches"] = len(stored)
     return report
+
+
+def status(conn, cache: ApiVoteCache) -> dict:
+    """Aggregate readiness report for both the legacy and current production schema."""
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    conn.execute("SET LOCAL statement_timeout = '20s'")
+    conn.execute("SET LOCAL lock_timeout = '2s'")
+    report = conn.execute(
+        """SELECT (SELECT max(version) FROM schema_migrations) AS schema_version,
+           (SELECT count(*) FROM members WHERE active) AS active_members,
+           (SELECT count(*) FROM member_speeches) AS speeches,
+           (SELECT max(sitting_date) FROM member_speeches) AS latest_transcript,
+           (SELECT max(period_end) FROM member_speech_stats) AS latest_speech_stats,
+           (SELECT count(*) FROM member_expenses) AS expenses,
+           (SELECT count(*) FROM ballots) AS ballots,
+           (SELECT count(*) FROM member_committee_terms WHERE started_on IS NULL)
+             AS undated_committees,
+           (SELECT count(*) FROM (
+              SELECT FROM member_committee_terms WHERE started_on IS NULL
+              GROUP BY member_id,committee_id HAVING count(*)>1
+           ) duplicates) AS duplicate_committees,
+           count(*) AS votes, max(v.voted_at)::date AS latest_vote,
+           count(*) FILTER(WHERE s.term_id IS NULL) AS missing_terms,
+           count(*) FILTER(WHERE se.id IS NULL) AS missing_sessions,
+           count(*) FILTER(WHERE se.id IS NOT NULL AND se.term_id<>s.term_id) AS term_conflicts
+           FROM votes v LEFT JOIN sittings s ON s.id=v.sitting_id
+           LEFT JOIN sessions se ON se.id=s.session_id"""
+    ).fetchone()
+    stored = {r["id"] for r in conn.execute("SELECT riigikogu_uuid::text id FROM votes")}
+    report["missing_archived_votes"] = len(cache.records.keys() - stored)
+    if report["schema_version"] >= "0029":
+        report["through"] = {
+            r["source"]: r["through_date"]
+            for r in conn.execute("SELECT source,through_date FROM import_progress")
+        }
+    return report

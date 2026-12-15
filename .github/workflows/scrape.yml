@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: "Scraper command (daily | backfill --from YYYY-MM-DD --to YYYY-MM-DD | members)"
+        description: "Scraper command (status | daily | backfill --from YYYY-MM-DD --to YYYY-MM-DD | members)"
         type: string
         default: daily
 
@@ -32,6 +32,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen --extra nlp
+      - name: Check backup readiness
+        if: inputs.command == 'status'
+        env:
+          HAS_RECIPIENT: ${{ vars.ARCHIVE_PUBLIC_KEY != '' }}
+        run: echo "Encrypted backup recipient configured = $HAS_RECIPIENT"
       - name: Retrieve the latest accepted count before manual activation
         if: startsWith(inputs.command, 'activate-term ')
         run: uv run --frozen --extra nlp parteidistsipliin-scraper election --refresh
@@ -73,6 +78,6 @@ jobs:
             uv run --frozen --extra nlp parteidistsipliin-scraper signatures
           fi
       - uses: ./.github/actions/archive
-        if: always() && !cancelled()
+        if: always() && !cancelled() && inputs.command != 'status'
         env:
           ARCHIVE_PUBLIC_KEY: ${{ vars.ARCHIVE_PUBLIC_KEY }}

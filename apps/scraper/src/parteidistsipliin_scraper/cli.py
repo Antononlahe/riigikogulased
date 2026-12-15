@@ -1013,3 +1013,10 @@ def compact_speeches(
             after = rows[-1]["id"]
             typer.echo(f"Through ID {after}: compacted {updated}/{checked}.")
     typer.echo(f"Kept {checked - updated} changed or non-matching vectors.")
+
+
+@app.command()
+def status() -> None:
+    """Check scraper coverage and schema version in a read-only transaction."""
+    with db.connect() as conn:
+        typer.echo(json.dumps(coverage.status(conn, ApiVoteCache()), default=str, sort_keys=True))
