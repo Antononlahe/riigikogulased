@@ -24,7 +24,7 @@ uv run --frozen --extra nlp parteidistsipliin-scraper kuluhuvitised
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f ../../packages/db/reconcile.sql
 ```
 
-Migration 0028 removes only the verified duplicate, with a two-second lock wait. On a busy installation an operator can first remove the verified extra copy using `DROP INDEX CONCURRENTLY public.member_speeches_text_trgm_idx` in autocommit. Migration 0029 adds term and ballot history and refreshes the alignment cache. Migration 0030 introduces releases, candidacies and the 100-day review. Migration 0031 builds a new expression index before retiring the legacy FTS index. The last three migrations take locks. Allow space for both FTS indexes, the ballot update, temporary files and WAL. Review [the measurements](storage.md) before compacting legacy rows.
+Migration 0028 removes only the verified duplicate, with a two-second lock wait. On a busy installation an operator can first remove the verified extra copy using `DROP INDEX CONCURRENTLY public.member_speeches_text_trgm_idx` in autocommit. Migration 0029 adds term and ballot history and refreshes the alignment cache. Migration 0030 introduces releases, candidacies and the 100-day review. Migration 0031 builds a new expression index before retiring the legacy FTS index and applies service dates to transcript searches and the 100-day comparison. The last three migrations take locks. Allow space for both FTS indexes, the ballot update, temporary files and WAL. Review [the measurements](storage.md) before compacting legacy rows.
 
 ## Backup and recovery
 
@@ -52,12 +52,17 @@ Work in `apps/scraper`. Set `THROUGH` to the last fully published day in Tallinn
 
 ```bash
 uv run --frozen --extra nlp parteidistsipliin-scraper backfill --from 2023-04-10 --to "$THROUGH"
+uv run --frozen --extra nlp parteidistsipliin-scraper members
+uv run --frozen --extra nlp parteidistsipliin-scraper kuluhuvitised
 uv run --frozen --extra nlp parteidistsipliin-scraper verbatims --from 2023-04-10 --to "$TRANSCRIPT_END"
+uv run --frozen --extra nlp parteidistsipliin-scraper signatures
 uv run --frozen --extra nlp parteidistsipliin-scraper verify-archive --from 2023-04-10 --to "$THROUGH" --online
 uv run --frozen --extra nlp parteidistsipliin-scraper verify-archive --from 2023-04-10 --to "$TRANSCRIPT_END" --speeches
 ```
 
 The online check compares the official voting list with archived and stored UUIDs, terms and session links. Speech verification compares archived and stored speech keys, dates and speaker IDs. Independently check the official sitting list and transcript coverage. Reconcile unmatched expense names, vote totals and historical substitutions manually before certifying a baseline. Annual 2027 expenses remain outside term rankings until period-level figures are available. The archive uses the corrected attendance denominator for members and factions. Both exclude roll calls and agenda approval. A neutral ballot counts as present.
+
+The [December XV baseline](corrections.md) records the verified snapshot. Refresh members after repairing votes to import service history for newly discovered MPs. The official roster provides current start dates. The first snapshot where someone is missing can only approximate a departure until the parliamentary record confirms the end date. Verify later changes against individual membership histories. Service intervals include the start date and exclude the end date. Records for people with ballot evidence but no dated service information remain provisional. Review them before signing off.
 
 Store a private dated copy of `reconcile.sql` output, the dump, the raw source archive, Git revision and SHA-256 checksums. Preserve a new version for every correction. Record the date, term, affected source IDs, reason, official evidence and before/after totals in the [correction log](corrections.md). Scraping retries a three-day overlap from each last successful date. The first run after migration can resume from the latest stored event. A successful empty range can advance a watermark. Use explicit backfills for older gaps.
 

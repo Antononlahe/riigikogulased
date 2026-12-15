@@ -100,15 +100,36 @@ class ApiVoteCache:
             return
         save_gzip(folder / f"{day}.json.gz", payload)
 
+    def _rosters(self) -> list[Path]:
+        # A private copy takes precedence over a stripped public snapshot of
+        # the same day. Sort by date rather than by the location of the file.
+        paths = {
+            (path.parent.name, path.name): path
+            for folder in ("public-rosters", "rosters")
+            for path in (self.dir / folder).glob("*/*.json.gz")
+        }
+        return [paths[key] for key in sorted(paths)]
+
+    def _snapshot(self, path: Path) -> tuple[date, list[PlenaryMember]]:
+        data = json.loads(gzip.decompress(path.read_bytes()))
+        rows = data["members"]
+        if path.parent.parent.name == "public-rosters":
+            # Preserve the older biography fields when replaying a public
+            # roster, which only carries parliamentary service information.
+            older = {m.uuid: m.model_dump() for m in self.read_members(legacy=True)}
+            rows = [{**older.get(m["uuid"], {}), **m} for m in rows]
+        return date.fromisoformat(data["declared_on"]), [
+            PlenaryMember.model_validate(m) for m in rows
+        ]
+
     def roster_snapshots(self):
-        for path in sorted((self.dir / "rosters").glob("*/*.json.gz")):
-            data = json.loads(gzip.decompress(path.read_bytes()))
-            yield (
-                int(path.parent.name),
-                date.fromisoformat(path.name[:10]),
-                date.fromisoformat(data["declared_on"]),
-                [PlenaryMember.model_validate(m) for m in data["members"]],
-            )
+        for path in self._rosters():
+            declared_on, members = self._snapshot(path)
+            yield (int(path.parent.name), date.fromisoformat(path.name[:10]), declared_on, members)
+
+    def read_service_history(self) -> list[dict]:
+        """Public mandate intervals from the per-member parliamentary history."""
+        return [json.loads(p.read_bytes()) for p in sorted((self.dir / "service").glob("*.json"))]
 
     def write_sessions(self, raw: list[dict]) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -130,10 +151,9 @@ class ApiVoteCache:
 
     def read_members(self, *, legacy: bool = False) -> list[PlenaryMember]:
         if not legacy:
-            paths = sorted((self.dir / "rosters").glob("*/*.json.gz"))
+            paths = self._rosters()
             if paths:
-                raw = json.loads(gzip.decompress(paths[-1].read_bytes()))["members"]
-                return [PlenaryMember.model_validate(m) for m in raw]
+                return self._snapshot(paths[-1])[1]
         if not self.members_file.exists():
             return []
         raw = json.loads(self.members_file.read_text(encoding="utf-8"))

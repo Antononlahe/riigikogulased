@@ -56,4 +56,6 @@ jobs:
         run: |
           export DATABASE_URL="$TEST_DATABASE_URL"
           uv run --frozen --all-extras parteidistsipliin-scraper rebuild --skip-speeches
+          uv run --frozen --all-extras parteidistsipliin-scraper verify-archive --from 2023-04-10 --to 2026-12-15
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f ../../packages/db/reconcile.sql
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f ../../packages/db/storage-audit.sql

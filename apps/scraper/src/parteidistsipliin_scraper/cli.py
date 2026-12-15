@@ -280,6 +280,7 @@ def rebuild(
             parliament.finish_roster(conn, number, [m.uuid for m in roster], day)
             _restore_parties(conn, roster, ctx)
             members = roster
+        parliament.restore_history(conn, cache.read_service_history())
         ec = EurovocCache()
         fields_et, fields_en = ec.read_fields("et"), ec.read_fields("en")
         if fields_et and fields_en:
@@ -384,6 +385,7 @@ async def _refresh_members(declared_on: date | None = None) -> None:
             for m in listed:
                 write_member(conn, m, ctx, active=True)
             parliament.finish_roster(conn, number, ids, parliament.today())
+            parliament.restore_history(conn, cache.read_service_history())
             # The next vote archive may contain names missing from the current roster.
             # Only fetch a historical biography once, never mark old MPs as new-term MPs.
             gap_ids = [
@@ -698,6 +700,7 @@ def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int 
     """
     terms = parliament.published_terms(conn)
     by_term = {t["number"]: coverage.speaker_names(conn, t["number"]) for t in terms}
+    windows = coverage.service_windows(conn)
     batch: list[tuple] = []
     n = 0
     for sitting in sittings:
@@ -705,7 +708,8 @@ def _ingest_verbatims(conn, sittings: list[dict], *, no_lemma: bool, chunk: int 
         number = parliament.term_for_day(terms, day)
         if sitting.get("membership") not in (None, number):
             raise ValueError(f"Transcript on {day} conflicts with the published term")
-        for rec in parse_sitting(sitting, by_term[number]):
+        speakers = coverage.serving_speakers(by_term[number], windows, number, day)
+        for rec in parse_sitting(sitting, speakers):
             lemmas = None if no_lemma else lemmatize(rec.text)
             batch.append(
                 (

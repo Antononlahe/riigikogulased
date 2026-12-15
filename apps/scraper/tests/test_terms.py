@@ -64,3 +64,46 @@ def test_declaration_boundary_not_first_sitting():
     assert term_for_day(terms, end) == 16
     with pytest.raises(ValueError):
         term_for_day(terms[:1], end)
+
+
+def test_public_months_keep_replay_fields_and_omit_account_data(tmp_path):
+    raw = _raw("event", "2026-01-03T14:00:00")
+    raw["membership"] = 15
+    raw["voters"][0]["upn"] = "unused-account"
+    raw["voters"][0]["_links"] = {"unused": "resource"}
+    cache = ApiVoteCache(tmp_path)
+    cache.append_voting(raw)
+    saved = ApiVoteCache(tmp_path).get_voting("event")
+    assert Voting.model_validate(saved) == Voting.model_validate(raw)
+    assert "upn" not in saved["voters"][0]
+    assert "_links" not in saved["voters"][0]
+
+
+def test_mixed_archive_cannot_silently_hide_a_conflict(tmp_path):
+    raw = _raw("event", "2026-01-03T14:00:00")
+    ApiVoteCache(tmp_path).append_voting(raw)
+    (tmp_path / "votings.jsonl").write_text(json.dumps({**raw, "membership": 16}) + "\n")
+    with pytest.raises(ValueError, match="Conflicting archived votes"):
+        ApiVoteCache(tmp_path).read_votings()
+
+
+def test_public_roster_preserves_biographies_and_private_snapshot_wins(tmp_path):
+    from parteidistsipliin_scraper.archive import save_gzip
+
+    cache = ApiVoteCache(tmp_path)
+    base = {"fullName": "MP", "uuid": "a", "plenaryMembership": {"membershipNumber": 15}}
+    cache.write_members([{**base, "gender": "F"}])
+    day = date(2026, 12, 15)
+    declaration = date(2023, 4, 1)
+    public = tmp_path / "public-rosters" / "15" / f"{day}.json.gz"
+    save_gzip(
+        public,
+        json.dumps(
+            {"declared_on": str(declaration), "members": [{**base, "fullName": "Public name"}]}
+        ).encode(),
+    )
+    assert cache.read_members()[0].gender == "F"
+    assert cache.read_members()[0].fullName == "Public name"
+    cache.archive_roster([{**base, "fullName": "New name"}], 15, declaration, day)
+    assert cache.read_members()[0].fullName == "New name"
+    assert len(list(cache.roster_snapshots())) == 1

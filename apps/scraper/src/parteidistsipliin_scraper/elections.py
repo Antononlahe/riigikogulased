@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from xml.etree import ElementTree as ET
 
+from parteidistsipliin_scraper.election_cache import ElectionCache
 from parteidistsipliin_scraper.election_parse import (
     ElectionResult,
     _dob_from_birthday,
@@ -214,11 +215,13 @@ def publish(conn, release: Release) -> int:
         raise ValueError("Refusing to erase a published candidate list")
     if old:
         check_update(old, release)
-    members = conn.execute(
-        "SELECT id,full_name,date_of_birth FROM members WHERE date_of_birth IS NOT NULL"
-    ).fetchall()
+    members = conn.execute("SELECT id,riigikogu_id,full_name,date_of_birth FROM members").fetchall()
     key_to_ids: dict[tuple[str, str], list[int]] = {}
+    reviewed = ElectionCache().verified_members(code, release.candidate_hash)
+    by_uuid = {m["riigikogu_id"]: m for m in members}
     for member in members:
+        if member["date_of_birth"] is None:
+            continue
         key = (normalize_name(member["full_name"]), member["date_of_birth"].isoformat())
         key_to_ids.setdefault(key, []).append(member["id"])
     overrides = {
@@ -237,7 +240,14 @@ def publish(conn, release: Release) -> int:
         key = (normalize_name(f"{p.forename} {p.surname}"), p.dob)
         ids = key_to_ids.get(key, [])
         mid = overrides.get(app_id)
-        if mid is None and len(ids) == counts[key] == 1:
+        reference = by_uuid.get(reviewed.get(app_id))
+        if mid is None and reference:
+            # Explicit, release-specific review can resolve historical name
+            # changes and former MPs absent from the archived biography data.
+            dob = reference["date_of_birth"]
+            if dob is None or dob.isoformat() == p.dob:
+                mid = reference["id"]
+        elif mid is None and len(ids) == counts[key] == 1:
             mid = ids[0]
         data.append(
             (

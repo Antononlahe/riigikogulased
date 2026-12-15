@@ -570,15 +570,33 @@ def upsert_draft_outcome(
         )
 
 
+# Parliamentary display names and their verified 2023 election forms.
+# A name shared with a different MP never resolves automatically.
+_REVIEWED_NAMES = {
+    "17d27ea5-b5e6-43e0-86db-ebc15bdd5788": ("Luisa Rõivas", "Luisa Värk"),
+    "987e47c7-929b-4437-9385-fab4f4fd7824": ("Grigore-Kalev Stoicescu", "Kalev Stoicescu"),
+    "6434e7ab-6aba-4945-9812-e7a2e7c8bf3f": ("Raul-Stig Rästa", "Stig Rästa"),
+}
+
+
+def _unique_member_names(rows, *, normalize: bool) -> dict[str, int]:
+    names: dict[str, set[int]] = {}
+    for row in rows:
+        for name in (row["full_name"], *_REVIEWED_NAMES.get(row["riigikogu_id"], ())):
+            key = normalize_name(name) if normalize else name
+            names.setdefault(key, set()).add(row["id"])
+    return {name: next(iter(matches)) for name, matches in names.items() if len(matches) == 1}
+
+
 def member_name_to_id(conn: psycopg.Connection, term: int) -> dict[str, int]:
     """Only unambiguous speaker names among MPs of this term."""
     rows = conn.execute(
-        """SELECT full_name, min(id) AS id FROM members m
+        """SELECT m.id, m.riigikogu_id, m.full_name FROM members m
            JOIN member_terms mt ON mt.member_id=m.id
-           WHERE mt.term_number=%s AND mt.confirmed GROUP BY full_name HAVING count(*)=1""",
+           WHERE mt.term_number=%s AND mt.confirmed""",
         (term,),
     )
-    return {r["full_name"]: r["id"] for r in rows}
+    return _unique_member_names(rows, normalize=False)
 
 
 def upsert_speeches(conn: psycopg.Connection, rows: list[tuple]) -> int:
@@ -637,19 +655,8 @@ def member_norm_name_to_id(conn: psycopg.Connection) -> dict[str, int]:
     omitted (we can't tell which is meant) rather than mis-mapped. Normalization mirrors
     election_parse.normalize_name (NFC + casefold + collapsed whitespace).
     """
-    counts: dict[str, int] = {}
-    by_name: dict[str, int] = {}
-    with conn.cursor() as cur:
-        cur.execute("SELECT id, full_name FROM members")
-        for r in cur.fetchall():
-            n = normalize_name(r["full_name"])
-            counts[n] = counts.get(n, 0) + 1
-            by_name[n] = r["id"]
-    unique = {n: mid for n, mid in by_name.items() if counts[n] == 1}
-    # Same reviewed name change as the stenogram parser.
-    if "luisa värk" in unique and "luisa rõivas" not in counts:
-        unique["luisa rõivas"] = unique["luisa värk"]
-    return unique
+    rows = conn.execute("SELECT id, riigikogu_id, full_name FROM members")
+    return _unique_member_names(rows, normalize=True)
 
 
 def upsert_member_expense(

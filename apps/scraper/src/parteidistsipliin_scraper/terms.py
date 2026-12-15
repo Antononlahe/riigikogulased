@@ -185,3 +185,58 @@ def mark_complete(conn, source: str, end: date) -> None:
              updated_at=now()""",
         (source, end),
     )
+
+
+def restore_history(conn, snapshots: list[dict]) -> None:
+    """Fill verified service gaps without reopening an old mandate on a later replay."""
+    from datetime import timedelta
+
+    for snapshot in snapshots:
+        term = snapshot["term_number"]
+        day = date.fromisoformat(snapshot["as_of"])
+        known = {
+            r["riigikogu_id"]: r
+            for r in conn.execute(
+                """SELECT m.riigikogu_id,mt.member_id,mt.active,mt.mandate_started_on
+                   FROM member_terms mt JOIN members m ON m.id=mt.member_id
+                   WHERE mt.term_number=%s""",
+                (term,),
+            )
+        }
+        periods = []
+        for uid, spans in snapshot["periods"].items():
+            if uid not in known:
+                continue
+            row = known[uid]
+            previous = date.min
+            for lo, hi in spans:
+                start = date.fromisoformat(lo)
+                end = date.fromisoformat(hi) if hi else None
+                if start < previous or start > day or (end and not start <= end <= day):
+                    raise ValueError(f"Invalid service history for {uid}")
+                previous = end or date.max
+                # A later roster is authoritative about an open period. If the
+                # person already left, don't infer service after the snapshot.
+                if end is None:
+                    if row["active"] and row["mandate_started_on"] == start:
+                        continue
+                    end = day + timedelta(days=1)
+                if start < end:
+                    periods.append((term, row["member_id"], start, end, day))
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO service_periods AS old(term_number,member_id,started_on,ended_on)
+                   VALUES (%s,%s,%s,%s)
+                   ON CONFLICT (term_number,member_id,started_on) DO UPDATE
+                   SET ended_on=excluded.ended_on
+                   WHERE excluded.ended_on<=%s
+                     AND old.ended_on IS DISTINCT FROM excluded.ended_on""",
+                periods,
+            )
+        conn.execute(
+            """UPDATE member_terms mt SET confirmed=true
+               WHERE term_number=%s AND NOT confirmed AND EXISTS (
+                 SELECT FROM service_periods p WHERE p.term_number=mt.term_number
+                    AND p.member_id=mt.member_id AND p.started_on<p.ended_on)""",
+            (term,),
+        )

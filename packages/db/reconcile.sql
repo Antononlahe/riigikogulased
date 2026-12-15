@@ -18,9 +18,13 @@ SELECT v.term_number,count(*) AS ballots,
 FROM ballots b JOIN term_votes v ON v.id=b.vote_id GROUP BY 1 ORDER BY 1;
 
 SELECT term_number,sitting_date,count(*) AS speeches,
-       count(*) FILTER(WHERE search IS NULL AND lemma_text IS NULL) AS missing_lemmas,
+       count(*) FILTER(WHERE search IS NULL) AS missing_lemmas,
        md5(string_agg(speech_key,',' ORDER BY speech_key)) AS speech_id_fingerprint
-FROM member_speeches GROUP BY 1,2 ORDER BY 1,2;
+FROM searchable_speeches GROUP BY 1,2 ORDER BY 1,2;
+
+SELECT s.term_number,count(*) AS preserved_outside_service FROM member_speeches s
+JOIN service_windows w USING (term_number,member_id)
+WHERE NOT (s.sitting_date <@ w.served) GROUP BY 1 ORDER BY 1;
 
 SELECT election_code,count(*) candidates,count(personal_votes) counted,
        sum(personal_votes) votes,count(*) FILTER(WHERE elected) elected,

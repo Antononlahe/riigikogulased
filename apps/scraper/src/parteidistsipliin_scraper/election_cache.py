@@ -19,6 +19,16 @@ class ElectionCache:
     def _path(self, election_code: str, file: str) -> Path:
         return self.dir / election_code / f"{file}.xml"
 
+    def verified_members(self, code: str, candidate_hash: str) -> dict[int, str]:
+        """Only reuse reviewed public identifiers for the exact candidate release."""
+        path = self.dir / code / "verified-members.json"
+        if not path.exists():
+            return {}
+        reviewed = json.loads(path.read_bytes())
+        if reviewed["candidate_hash"] != candidate_hash:
+            return {}
+        return {int(k): v for k, v in reviewed["links"].items()}
+
     def archive(self, code: str, candidates: str, results: str | None) -> None:
         # Content-addressed blobs plus an atomic pointer, so a failed poll never
         # mixes file generations and identical releases take no extra space.

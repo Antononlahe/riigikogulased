@@ -41,10 +41,25 @@ def compare(label: str, expected: dict, actual: dict) -> None:
 
 
 def speaker_names(conn, number: int):
-    names = db.member_name_to_id(conn, number)
-    if "Luisa Värk" in names:
-        names.setdefault("Luisa Rõivas", names["Luisa Värk"])
-    return names
+    return db.member_name_to_id(conn, number)
+
+
+def service_windows(conn) -> dict:
+    """Load once for a whole import. PostgreSQL combines adjacent board and MP roles."""
+    return {
+        (r["term_number"], r["member_id"]): r["served"]
+        for r in conn.execute("SELECT term_number,member_id,served FROM service_windows")
+    }
+
+
+def serving_speakers(names, windows, number: int, day: date):
+    # Members confirmed by ballots alone may still be missing a dated roster.
+    # Preserve their records until there is evidence that excludes a day.
+    return {
+        name: mid
+        for name, mid in names.items()
+        if (number, mid) not in windows or any(day in period for period in windows[number, mid])
+    }
 
 
 def verify(conn, start: date, end: date, official: dict | None, *, speeches: bool) -> dict:
@@ -75,6 +90,7 @@ def verify(conn, start: date, end: date, official: dict | None, *, speeches: boo
     if speeches:
         periods = terms.published_terms(conn)
         names = {p["number"]: speaker_names(conn, p["number"]) for p in periods}
+        windows = service_windows(conn)
         archived = {}
         for sitting in VerbatimCache().read_all():
             day = date.fromisoformat(sitting["date"][:10])
@@ -83,12 +99,13 @@ def verify(conn, start: date, end: date, official: dict | None, *, speeches: boo
             number = terms.term_for_day(periods, day)
             if sitting.get("membership") not in (None, number):
                 raise ValueError(f"Wrong transcript term on {day}")
-            for r in parse_sitting(sitting, names[number]):
+            speakers = serving_speakers(names[number], windows, number, day)
+            for r in parse_sitting(sitting, speakers):
                 archived[r.speech_key] = (day, number, r.member_id)
         stored = {
             r["speech_key"]: (r["sitting_date"], r["term_number"], r["member_id"])
             for r in conn.execute(
-                """SELECT speech_key,sitting_date,term_number,member_id FROM member_speeches
+                """SELECT speech_key,sitting_date,term_number,member_id FROM searchable_speeches
                        WHERE sitting_date BETWEEN %s AND %s""",
                 (start, end),
             )

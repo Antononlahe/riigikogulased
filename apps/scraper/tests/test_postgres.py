@@ -229,3 +229,90 @@ def test_signature_refresh_skips_unchanged_real_scores(conn):
     before = version()
     db.replace_signature_terms(conn, 15, data)
     assert version() == before
+
+
+def test_release_specific_links_and_reviewed_names(conn):
+    cache = ElectionCache()
+    xml = cache.read("RK_2023", "ELECTION_CANDIDATES")
+    release = elections.read_release("RK_2023", xml, None)
+    links = cache.verified_members("RK_2023", release.candidate_hash)
+    assert len(links) == len(set(links.values())) == 31
+    assert not cache.verified_members("RK_2027", release.candidate_hash)
+    assert not cache.verified_members("RK_2023", "different release")
+    mid = db.upsert_member(conn, links[11105], "Stig Rästa")
+    elections.publish(conn, release)
+    assert (
+        conn.execute("SELECT member_id FROM candidacies WHERE app_id=11105").fetchone()["member_id"]
+        == mid
+    )
+    assert db.member_norm_name_to_id(conn)["raul-stig rästa"] == mid
+    other = db.upsert_member(conn, "different-mp", "Raul-Stig Rästa")
+    assert "raul-stig rästa" not in db.member_norm_name_to_id(conn)
+    conn.execute("UPDATE members SET date_of_birth='1900-01-01' WHERE id=%s", (mid,))
+    assert elections.publish(conn, release) == 1
+    assert (
+        conn.execute("SELECT member_id FROM candidacies WHERE app_id=11105").fetchone()["member_id"]
+        is None
+    )
+    conn.execute("INSERT INTO candidate_links VALUES ('RK_2023',11105,'different-mp')")
+    elections.publish(conn, release)
+    assert (
+        conn.execute("SELECT member_id FROM candidacies WHERE app_id=11105").fetchone()["member_id"]
+        == other
+    )
+
+
+def test_speeches_follow_service_gaps_and_reentry(conn):
+    ctx = WriteContext(roster_number=15)
+    write_member(conn, member(15, "2024-06-01"), ctx)
+    mid = ctx.member_id_by_uuid["m-1"]
+    history = [
+        {
+            "term_number": 15,
+            "as_of": "2024-08-01",
+            "periods": {
+                "m-1": [
+                    ["2023-04-01", "2024-03-01"],
+                    ["2024-06-01", None],
+                ]
+            },
+        }
+    ]
+    for _ in range(2):
+        terms.restore_history(conn, history)
+    assert conn.execute("SELECT count(*) n FROM service_periods").fetchone()["n"] == 2
+
+    def sitting(day):
+        return {
+            "date": day,
+            "membership": 15,
+            "agendaItems": [
+                {
+                    "events": [
+                        {
+                            "type": "SPEECH",
+                            "text": "Speech content " * 8,
+                            "speaker": "A",
+                            "date": day + "T09:05:00",
+                        }
+                    ]
+                }
+            ],
+        }
+
+    dates = ["2024-02-29", "2024-03-01", "2024-05-31", "2024-06-01"]
+    assert cli._ingest_verbatims(conn, list(map(sitting, dates)), no_lemma=True) == 2
+    # A legacy row outside service is preserved on disk, hidden on the site.
+    db.upsert_speeches(
+        conn, [(mid, "old", None, None, date(2024, 4, 1), None, None, None, "Hello", "hello", 15)]
+    )
+    assert conn.execute("SELECT count(*) n FROM member_speeches").fetchone()["n"] == 3
+    assert [
+        str(r["sitting_date"])
+        for r in conn.execute("SELECT sitting_date FROM web_speeches ORDER BY sitting_date")
+    ] == [dates[0], dates[-1]]
+    terms.finish_roster(conn, 15, [], date(2024, 9, 1))
+    terms.restore_history(conn, history)
+    assert conn.execute("SELECT max(ended_on) last FROM service_periods").fetchone()[
+        "last"
+    ] == date(2024, 9, 1)

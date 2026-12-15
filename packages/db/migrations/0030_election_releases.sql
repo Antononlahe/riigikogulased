@@ -51,30 +51,3 @@ CREATE TABLE hundred_day_review (
  speech_count integer NOT NULL CHECK(speech_count>0),
  reviewed_at timestamptz NOT NULL DEFAULT now()
 );
-
-CREATE VIEW hundred_day_counts AS
-WITH windows AS (
- SELECT number,declared_on FROM riigikogu_terms
- WHERE published AND (now() AT TIME ZONE 'Europe/Tallinn')::date >= declared_on+100
-), events AS (
- SELECT v.id, w.number FROM windows w JOIN term_votes v ON v.term_number=w.number
- WHERE (v.voted_at AT TIME ZONE 'Europe/Tallinn')::date >= w.declared_on
-   AND (v.voted_at AT TIME ZONE 'Europe/Tallinn')::date < w.declared_on+100
-   AND v.vote_type_slug NOT IN (SELECT slug FROM procedural_vote_types)
-)
-SELECT w.number AS term_number, w.declared_on,
- (SELECT count(*) FROM events e WHERE e.number=w.number) AS vote_count,
- a.ballot_count,a.present_count,d.scored,d.aligned,
- (SELECT count(*) FROM member_speeches s WHERE s.term_number=w.number
-    AND s.sitting_date>=w.declared_on AND s.sitting_date<w.declared_on+100) AS speech_count
-FROM windows w
-CROSS JOIN LATERAL (
- SELECT count(*) ballot_count,count(*) FILTER (WHERE choice<>'absent') present_count
- FROM events e JOIN ballots b ON b.vote_id=e.id WHERE e.number=w.number
-) a
-CROSS JOIN LATERAL (
- SELECT count(*) scored, count(*) FILTER (WHERE member_choice=party_majority_choice) aligned
- FROM events e JOIN ballot_alignment ba ON ba.vote_id=e.id
- WHERE e.number=w.number AND ba.party_majority_choice IS NOT NULL
-    AND ba.member_choice IN ('yes','no','abstain') AND NOT ba.is_procedural
-) d;
