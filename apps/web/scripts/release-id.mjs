@@ -1,4 +1,5 @@
-// Docker and Actions have different build contexts. Hash only the web sources.
+// Coolify can inject build arguments into the Dockerfile. Limit the digest
+// to application inputs that are identical in the checkout and build context.
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ function visit(path) {
   }
 }
 for (const path of [
-  "Dockerfile", "app", "components", "i18n", "lib", "messages", "public", "scripts",
+  "app", "components", "i18n", "lib", "messages", "public", "scripts",
   "middleware.ts", "next.config.ts", "package.json", "pnpm-lock.yaml", "postcss.config.mjs",
   "tsconfig.json",
 ]) visit(path);
