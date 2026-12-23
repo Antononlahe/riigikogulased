@@ -35,23 +35,40 @@ export async function searchSpeeches(
   // Prefix query so inflections/compounds highlight; empty falls back to plain lexeme
   // highlight — which is exactly what exact mode wants.
   const hq = exact ? "" : prefixHighlightQuery(query);
+  // Keep the two GIN scans separate. A BitmapOr can rebuild the expensive
+  // lemma vector for every regex candidate. UNION counts a double match once.
+  // The unfiltered path only needs the dated party for the final page.
+  // Limit attribution to the matches in each branch for party searches.
+  // SQL fragments are fixed strings. All user input stays in parameters.
+  const source = opts.party == null ? "searchable_speeches" : "attributed_speeches";
+  const partyFilter = opts.party == null ? "$7::text IS NULL" : "ms.party_short_name = $7::text";
+  const candidates = `
+      SELECT ms.id, ms.member_id, ms.spoken_at, ms.speech_key
+      FROM ${source} ms
+      WHERE ms.term_number = (SELECT selected_term())
+        AND ($6::int IS NULL OR ms.member_id = $6)
+        AND ${partyFilter}`;
   const { rows } = await pool.query(
     `
-    WITH ql AS (SELECT websearch_to_tsquery('simple', $1) AS q),
+    WITH matches AS (
+      ${candidates} AND NOT $9 AND ms.search @@ websearch_to_tsquery('simple', $1)
+      UNION
+      ${candidates} AND ms.text ~* $2
+    ),
+    page_ids AS MATERIALIZED (
+      SELECT h.id, count(*) OVER ()::int AS total
+      FROM matches h
+      JOIN web_members m ON m.id = h.member_id
+      ORDER BY h.spoken_at DESC NULLS LAST, h.speech_key
+      LIMIT $3 OFFSET $8
+    ),
     page AS (
       SELECT ms.speech_key, ms.spoken_at, ms.sitting_date, ms.sitting_type,
-             ms.agenda_title, ms.steno_link, ms.text,
-             m.full_name, m.slug, ms.party_short_name,
-             count(*) OVER ()::int AS total
-      FROM attributed_speeches ms
-      CROSS JOIN ql
+             ms.agenda_title, ms.steno_link, ms.text, m.full_name, m.slug,
+             ms.party_short_name, p.total
+      FROM page_ids p
+      JOIN attributed_speeches ms ON ms.id = p.id
       JOIN web_members m ON m.id = ms.member_id
-      WHERE ms.term_number=selected_term()
-        AND ($6::int IS NULL OR ms.member_id = $6)
-        AND ($7::text IS NULL OR ms.party_short_name = $7)
-        AND ((NOT $9 AND ms.search @@ ql.q) OR ms.text ~* $2)
-      ORDER BY ms.spoken_at DESC NULLS LAST, ms.speech_key
-      LIMIT $3 OFFSET $8
     )
     SELECT page.speech_key AS "speechKey",
            page.spoken_at AS "spokenAt",

@@ -88,20 +88,27 @@ export type PeerAverages = {
 
 /** All-member averages excluding `memberId`, for the "compare with others" popovers. */
 export async function getPeerAverages(memberId: number): Promise<PeerAverages> {
+  // The same small, public aggregates apply to the entire term. Use the existing
+  // five-minute cache keyed by database, term and SQL. Keep profile fields out of it.
   const { rows } = await pool.query(
-    `SELECT
-       (SELECT avg(aligned_votes::float / counted_votes)
-          FROM member_discipline
-         WHERE counted_votes >= 20 AND member_id <> $1) AS "avgDiscipline",
-       (SELECT avg(total)::float
-          FROM web_speech_stats WHERE member_id <> $1) AS "avgSpeeches",
-       (SELECT avg(spent_eur)::float
-          FROM web_expenses
-         WHERE year = (SELECT max(year) FROM web_expenses) AND member_id <> $1) AS "avgSpent",
-       (SELECT max(year) FROM web_expenses) AS "expenseYear"`,
-    [memberId],
+    `WITH scores AS MATERIALIZED (
+         SELECT member_id, CASE WHEN counted_votes >= 20
+           THEN aligned_votes::float / counted_votes END AS score
+         FROM member_discipline
+       ), speeches AS MATERIALIZED (
+         SELECT member_id, total FROM web_speech_stats
+       ), expenses AS MATERIALIZED (
+         SELECT member_id, spent_eur, year FROM web_expenses
+          WHERE year = (SELECT max(year) FROM web_expenses)
+       )
+       SELECT s.member_id AS "memberId",
+         (SELECT avg(score) FROM scores WHERE member_id <> s.member_id) AS "avgDiscipline",
+         (SELECT avg(total)::float FROM speeches WHERE member_id <> s.member_id) AS "avgSpeeches",
+         (SELECT avg(spent_eur)::float FROM expenses WHERE member_id <> s.member_id) AS "avgSpent",
+         (SELECT max(year) FROM expenses) AS "expenseYear"
+       FROM scores s`,
   );
-  const r = rows[0] ?? {};
+  const r = rows.find((row) => row.memberId === memberId) ?? {};
   return {
     avgDiscipline: r.avgDiscipline != null ? Number(r.avgDiscipline) : null,
     avgSpeeches: r.avgSpeeches != null ? Number(r.avgSpeeches) : null,

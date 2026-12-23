@@ -60,17 +60,20 @@ export async function getMemberSpeechMeta(memberId: number): Promise<SpeechMeta 
          FROM web_speeches WHERE member_id = $1`,
       [memberId],
     ),
+    // Group once, then fill gaps without rescanning the speeches for each month.
     pool.query(
-      `WITH b AS (
-         SELECT date_trunc('month', min(spoken_at)) AS lo, date_trunc('month', max(spoken_at)) AS hi
-           FROM web_speeches WHERE member_id = $1 AND spoken_at IS NOT NULL
+      `WITH monthly AS (
+         SELECT date_trunc('month', spoken_at) AS bucket, count(*)::int AS n
+         FROM web_speeches
+         WHERE member_id = $1 AND spoken_at IS NOT NULL
+         GROUP BY 1
+       ), bounds AS (
+         SELECT min(bucket) AS lo, max(bucket) AS hi FROM monthly
        )
-       SELECT to_char(g, 'YYYY-MM') AS month,
-              (SELECT count(*) FROM web_speeches ms
-                WHERE ms.member_id = $1 AND date_trunc('month', ms.spoken_at) = g)::int AS count
-         FROM b, generate_series(b.lo, b.hi, interval '1 month') g
-        WHERE b.lo IS NOT NULL
-        ORDER BY g`,
+       SELECT to_char(g, 'YYYY-MM') AS month, coalesce(m.n, 0) AS count
+       FROM bounds b CROSS JOIN generate_series(b.lo, b.hi, interval '1 month') g
+       LEFT JOIN monthly m ON m.bucket = g
+       ORDER BY g`,
       [memberId],
     ),
   ]);
