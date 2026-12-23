@@ -1,0 +1,129 @@
+--- a/apps/web/components/term-link.tsx
++++ b/apps/web/components/term-link.tsx
+@@ -2,10 +2,14 @@
+
+ import type { ComponentProps } from "react";
+ import { useSearchParams } from "next/navigation";
+-import { Link as LocaleLink } from "@/i18n/routing";
++import { useLocale } from "next-intl";
+ import { withTerm } from "@/lib/term";
+
+-export function Link({ href, ...props }: ComponentProps<typeof LocaleLink>) {
++export function Link({ href, ...props }: Omit<ComponentProps<"a">, "href"> & { href: string }) {
+   const term = useSearchParams().get("term");
+-  return <LocaleLink {...props} href={typeof href === "string" ? withTerm(href, term) : href} />;
++  const locale = useLocale();
++  const local = locale === "en" && href.startsWith("/") && !href.startsWith("//")
++    ? "/en" + (href === "/" ? "" : href)
++    : href;
++  return <a {...props} href={withTerm(local, term)} />;
+ }
+--- a/apps/web/components/member-search.tsx
++++ b/apps/web/components/member-search.tsx
+@@ -3,7 +3,7 @@
+ import { browserTerm } from "@/lib/term";
+
+ import { useEffect, useMemo, useRef, useState } from "react";
+-import { useRouter } from "@/i18n/routing";
++import { useLocale } from "next-intl";
+ import { PartyBadge } from "@/components/party-badge";
+ import { Snippet } from "@/components/speech-search";
+ import type { MemberIndexRow } from "@/lib/queries";
+@@ -29,7 +29,7 @@
+   noResults: string;
+   labels: { members: string; speeches: string; allSpeeches: string };
+ }) {
+-  const router = useRouter();
++  const prefix = useLocale() === "en" ? "/en" : "";
+   const [q, setQ] = useState("");
+   const [open, setOpen] = useState(false);
+   const [active, setActive] = useState(0);
+@@ -85,13 +85,13 @@
+   const pick = (e: Entry) => {
+     if (e.kind === "member") {
+       close();
+-      router.push(browserTerm(`/saadik/${e.m.slug}`));
++      window.location.assign(prefix + browserTerm(`/saadik/${e.m.slug}`));
+     } else {
+       // Speech hits and "all results" both land on the site search page pre-filled with the
+       // query -- bouncing straight to the external stenogram from here was disorienting.
+       const term = q.trim();
+       close();
+-      router.push(browserTerm(`/statistika/sonavotud?q=${encodeURIComponent(term)}`));
++      window.location.assign(prefix + browserTerm(`/statistika/sonavotud?q=${encodeURIComponent(term)}`));
+     }
+   };
+
+--- a/apps/web/components/locale-toggle.tsx
++++ b/apps/web/components/locale-toggle.tsx
+@@ -1,23 +1,22 @@
+ "use client";
+
+ import { useTranslations } from "next-intl";
+-import { usePathname, useRouter } from "@/i18n/routing";
++import { usePathname } from "@/i18n/routing";
+ import { useParams } from "next/navigation";
+ import { Button } from "@/components/ui/button";
+
+ export function LocaleToggle() {
+   const t = useTranslations("locale");
+   const pathname = usePathname();
+-  const router = useRouter();
+   const params = useParams();
+   const current = (params.locale as string) ?? "et";
+-  const other = current === "et" ? "en" : "et";
++  const path = current === "et" ? "/en" + (pathname === "/" ? "" : pathname) : pathname;
+   return (
+     <Button
+       variant="ghost"
+       size="sm"
+       aria-label={t("label")}
+-      onClick={() => router.replace(pathname + window.location.search + window.location.hash, { locale: other })}
++      onClick={() => window.location.replace(path + window.location.search + window.location.hash)}
+     >
+       {current === "et" ? t("et") : t("en")}
+     </Button>
+--- a/apps/web/components/election/live-refresh.tsx
++++ b/apps/web/components/election/live-refresh.tsx
+@@ -1,14 +1,12 @@
+ "use client";
+
+ import { useEffect } from "react";
+-import { useRouter } from "next/navigation";
+
+ /** A visible results tab refreshes the shared snapshot, never the upstream feed. */
+ export function LiveRefresh() {
+-  const router = useRouter();
+   useEffect(() => {
+     const refresh = () => {
+-      if (document.visibilityState === "visible") router.refresh();
++      if (document.visibilityState === "visible") window.location.reload();
+     };
+     const timer = window.setInterval(refresh, 90_000);
+     document.addEventListener("visibilitychange", refresh);
+@@ -16,6 +14,6 @@
+       window.clearInterval(timer);
+       document.removeEventListener("visibilitychange", refresh);
+     };
+-  }, [router]);
++  }, []);
+   return null;
+ }
+--- a/apps/web/app/[locale]/globals.css
++++ b/apps/web/app/[locale]/globals.css
+@@ -92,15 +92,9 @@
+   --font-serif: var(--font-source-serif), Georgia, "Iowan Old Style", serif;
+ }
+
+-/* Coherent same-document route transitions (MPA View Transitions); slice C adds richer ones */
+-@view-transition { navigation: auto; }
+-
+ @layer base {
+   * { border-color: var(--color-border); }
+   body { background: var(--color-background); color: var(--color-foreground); }
+-  @media (prefers-reduced-motion: reduce) {
+-    @view-transition { navigation: none; }
+-  }
+ }
+
+ /* ---- horizontal-scroll affordance for wide tables (CSS-only "scrolling shadows") ----

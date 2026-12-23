@@ -4,6 +4,7 @@
 
 - [2027 transition, backups and recovery](docs/elections-2027.md)
 - [Database measurements and safe compaction](docs/storage.md)
+- [Web performance and low-memory publishing](docs/performance.md)
 - [Archive correction log](docs/corrections.md)
 - [Scraper CLI](apps/scraper/README.md)
 
