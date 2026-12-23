@@ -55,6 +55,32 @@ def member(number, start):
     )
 
 
+def test_alignment_uses_tallinn_date_after_utc_restore(conn):
+    # The vote is on June 11 locally and June 10 in UTC. A member without
+    # a faction falls back to the party register on the local voting date.
+    write_voting(conn, Voting.model_validate(voting("2024-06-11", 15)), WriteContext())
+    conn.execute("UPDATE votes SET voted_at='2024-06-11 00:15:00+03'")
+    fallback = db.upsert_member(conn, "no-faction", "B")
+    conn.execute(
+        """INSERT INTO member_erakond_terms
+             (term_number, member_id, party_id, started_on, ended_on)
+           SELECT 15, %s, faction_id, '2024-06-11', '2024-06-12' FROM ballots""",
+        [fallback],
+    )
+    conn.execute(
+        "INSERT INTO ballots (vote_id, member_id, choice) SELECT id, %s, 'no' FROM votes",
+        [fallback],
+    )
+    for zone in ("Europe/Tallinn", "UTC"):
+        conn.execute("SELECT set_config('TimeZone', %s, true)", [zone])
+        db.refresh_alignment(conn)
+        result = conn.execute(
+            "SELECT party_majority_choice FROM ballot_alignment WHERE member_id=%s",
+            [fallback],
+        ).fetchone()
+        assert result == {"party_majority_choice": "yes"}
+
+
 def test_late_vote_and_shared_eligibility(conn):
     ctx = WriteContext()
     later = voting("2024-06-11", 15, "Uus fraktsioon", "EI_HAALETANUD")
