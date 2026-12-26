@@ -25,7 +25,6 @@ jobs:
         working-directory: apps/scraper
     env:
       UV_PYTHON: "3.12"
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
       # ApiClient defaults to https://api.riigikogu.ee; override only if needed.
       RIIGIKOGU_API_BASE: ${{ vars.RIIGIKOGU_API_BASE || 'https://api.riigikogu.ee' }}
       SCRAPER_USER_AGENT: ${{ vars.SCRAPER_USER_AGENT }}
@@ -36,54 +35,15 @@ jobs:
         if: inputs.command == 'status'
       - run: uv sync --frozen --extra nlp
         if: inputs.command != 'status'
-      - name: Check backup readiness
-        if: inputs.command == 'status'
+      - name: Run scraper through the private database connection
         env:
+          RK_SSH_HOST: ${{ vars.RK_SSH_HOST }}
+          RK_SSH_HOST_KEY: ${{ vars.RK_SSH_HOST_KEY }}
+          RK_SSH_KEY: ${{ secrets.RK_SSH_KEY }}
+          RK_DB_SECRET: ${{ secrets.RK_IMPORT_PASSWORD }}
           HAS_RECIPIENT: ${{ vars.ARCHIVE_PUBLIC_KEY != '' }}
-        run: |
-          if [[ "$HAS_RECIPIENT" != true ]]; then test -s ../../scripts/backup-recipient.asc; fi
-          uv run --frozen parteidistsipliin-scraper status
-      - name: Retrieve the latest accepted count before manual activation
-        if: startsWith(inputs.command, 'activate-term ')
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper election --refresh
-      - name: Run scraper
-        if: inputs.command != 'status'
-        # On a schedule there are no inputs, so `command` falls back to "daily". Pass the
-        # value through an env var rather than interpolating ${{ }} straight into the shell
-        # (avoids the script-injection footgun and the awkward empty-string check).
-        env:
           SCRAPER_COMMAND: ${{ inputs.command || 'daily' }}
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper $SCRAPER_COMMAND
-      # Refresh member records (bio, committees, new/replacement MPs, and the Riigikogu juhatus
-      # board_role) so changes -- e.g. a new esimees/aseesimees after a coalition shift -- show up
-      # without a manual run. Only on the daily path.
-      - name: Refresh members
-        if: ${{ (inputs.command || 'daily') == 'daily' }}
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper members
-      # The `daily` command ingests only votings. Speeches/motions live in separate commands,
-      # so the cron must run them too. Only on the daily path (a custom dispatch command
-      # shouldn't also trigger these).
-      - name: Ingest speech stats
-        if: ${{ (inputs.command || 'daily') == 'daily' }}
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper speeches
-      - name: Ingest stenogram speeches
-        if: ${{ (inputs.command || 'daily') == 'daily' }}
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper verbatims
-      - name: Reconcile election links after roster changes
-        if: ${{ (inputs.command || 'daily') == 'daily' }}
-        run: uv run --frozen --extra nlp parteidistsipliin-scraper election --refresh
-      - name: Refresh registry, profiles, bills and topics weekly and on activation
-        if: (inputs.command || 'daily') == 'daily' || startsWith(inputs.command, 'activate-term ')
-        env:
-          ACTIVATION: ${{ startsWith(inputs.command, 'activate-term ') }}
-        run: |
-          if [[ "$(date -u +%u)" == 7 || "$ACTIVATION" == true ]]; then
-            uv run --frozen --extra nlp parteidistsipliin-scraper photos --files-only
-            for source in erakond profiles eurovoc; do
-              uv run --frozen --extra nlp parteidistsipliin-scraper "$source" --refresh
-            done
-            uv run --frozen --extra nlp parteidistsipliin-scraper signatures
-          fi
+        run: python3 ../../scripts/runner/with_database.py import bash ../../scripts/runner/scrape.sh
       - uses: ./.github/actions/archive
         if: always() && !cancelled() && inputs.command != 'status'
         env:

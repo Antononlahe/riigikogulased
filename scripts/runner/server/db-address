@@ -1,0 +1,8 @@
+#!/bin/sh
+# Root-owned resolver. The calling account has no access to the Docker socket.
+set -eu
+[ "$#" = 0 ] || exit 64
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/root \
+  /usr/bin/docker inspect --type container --format \
+  '{{if .State.Running}}{{.NetworkSettings.Networks.coolify.IPAddress}}{{end}}' \
+  @CONTAINER@

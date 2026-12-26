@@ -44,7 +44,7 @@ case "$kind" in
   database)
     : "${DATABASE_URL:?DATABASE_URL is required}"
     if [[ "${PGDUMP_DOCKER:-}" == 1 ]]; then
-      docker run --rm -e DATABASE_URL postgres:18 sh -c 'pg_dump --format=custom --dbname="$DATABASE_URL"' | encrypt > "$work/sealed"
+      bash scripts/runner/pg-dump.sh | encrypt > "$work/sealed"
     else
       pg_dump --format=custom --dbname="$DATABASE_URL" | encrypt > "$work/sealed"
     fi

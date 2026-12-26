@@ -15,9 +15,12 @@ jobs:
       - name: Stream a compressed dump to the offline recipient
         env:
           ARCHIVE_PUBLIC_KEY: ${{ vars.ARCHIVE_PUBLIC_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RK_SSH_HOST: ${{ vars.RK_SSH_HOST }}
+          RK_SSH_HOST_KEY: ${{ vars.RK_SSH_HOST_KEY }}
+          RK_SSH_KEY: ${{ secrets.RK_SSH_KEY }}
+          RK_DB_SECRET: ${{ secrets.RK_BACKUP_PASSWORD }}
           PGDUMP_DOCKER: '1'
-        run: scripts/seal-backup.sh database "$RUNNER_TEMP/sealed"
+        run: python3 scripts/runner/with_database.py backup scripts/seal-backup.sh database "$RUNNER_TEMP/sealed"
       - uses: actions/upload-artifact@v4
         with:
           name: database-${{ github.run_id }}-${{ github.run_attempt }}

@@ -34,12 +34,16 @@ jobs:
         if: steps.window.outputs.active
         working-directory: apps/scraper
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RK_SSH_HOST: ${{ vars.RK_SSH_HOST }}
+          RK_SSH_HOST_KEY: ${{ vars.RK_SSH_HOST_KEY }}
+          RK_SSH_KEY: ${{ secrets.RK_SSH_KEY }}
+          RK_DB_SECRET: ${{ secrets.RK_IMPORT_PASSWORD }}
           SCHEDULED: ${{ github.event_name == 'schedule' }}
         run: |
           flags=()
           if [[ "$SCHEDULED" == true ]]; then flags+=(--pending-only); fi
-          uv run --frozen parteidistsipliin-scraper election --election-code RK_2027 --refresh "${flags[@]}"
+          python3 ../../scripts/runner/with_database.py import \
+            uv run --frozen parteidistsipliin-scraper election --election-code RK_2027 --refresh "${flags[@]}"
       - uses: ./.github/actions/archive
         if: steps.window.outputs.active
         env:

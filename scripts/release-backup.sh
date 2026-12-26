@@ -7,11 +7,8 @@ umask 077
 : "${RUNNER_TEMP:?Missing temporary directory}"
 work=$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-# Pass the connection via environment, to the isolated container.
-docker exec -e DATABASE_URL "$PG_CONTAINER" sh -ec '
-  export PGCONNECT_TIMEOUT=20
-  pg_dump -Fc --lock-wait-timeout=5s --dbname="$DATABASE_URL"
-' > "$work/pre-release.dump" 2>"$work/backup.log" || {
+# Keep the runner's private connection separate from the restore destination.
+bash scripts/runner/pg-dump.sh > "$work/pre-release.dump" 2>"$work/backup.log" || {
   echo "::error::Database export failed. Check connectivity, database role and locks."
   exit 1
 }

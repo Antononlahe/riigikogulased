@@ -48,10 +48,13 @@ jobs:
         working-directory: apps/scraper
       - name: Make a backup and restore the same dump into isolated PostgreSQL
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RK_SSH_HOST: ${{ vars.RK_SSH_HOST }}
+          RK_SSH_HOST_KEY: ${{ vars.RK_SSH_HOST_KEY }}
+          RK_SSH_KEY: ${{ secrets.RK_SSH_KEY }}
+          RK_DB_SECRET: ${{ secrets.RK_BACKUP_PASSWORD }}
           ARCHIVE_PUBLIC_KEY: ${{ vars.ARCHIVE_PUBLIC_KEY }}
           PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: scripts/release-backup.sh
+        run: python3 scripts/runner/with_database.py backup scripts/release-backup.sh
       - uses: actions/upload-artifact@v4
         with:
           name: before-release-${{ github.run_id }}-${{ github.run_attempt }}
@@ -72,8 +75,11 @@ jobs:
       - name: Apply the rehearsed migrations and verify production
         if: github.ref == 'refs/heads/release'
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: scripts/prepare-release.sh
+          RK_SSH_HOST: ${{ vars.RK_SSH_HOST }}
+          RK_SSH_HOST_KEY: ${{ vars.RK_SSH_HOST_KEY }}
+          RK_SSH_KEY: ${{ secrets.RK_SSH_KEY }}
+          RK_DB_SECRET: ${{ secrets.DATABASE_URL }}
+        run: python3 scripts/runner/with_database.py release scripts/prepare-release.sh
 
   promote:
     if: github.ref == 'refs/heads/release'

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Restricted account's shell. Do not evaluate arguments or caller-controlled input.
+set -eu
+[ "$#" = 2 ] && [ "$1" = -c ] && [ "$2" = db-stream ] || exit 64
+[ "${SSH_ORIGINAL_COMMAND:-}" = postgresql ] || exit 64
+ip=$(/usr/bin/sudo -n /usr/local/lib/rk-actions/db-address </dev/null)
+case "$ip" in
+  ''|*[!0-9.]*) exit 69 ;;
+  10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+  *) exit 69 ;;
+esac
+exec /usr/bin/nc -n -N "$ip" 5432
