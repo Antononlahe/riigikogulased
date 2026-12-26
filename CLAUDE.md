@@ -57,8 +57,9 @@ directory `/apps/web`, port 3000, Next.js `output: "standalone"`). No CLI deploy
   data cache is scoped by database and term. Apply migrations before the matching deployment.
   Use the isolated PostgreSQL CI service for tests and keep live credentials out of builds.
 - **Prod Postgres is Coolify Postgres 18 on the same VPS** (moved off Neon 2026-07-07).
-  The web app connects via the internal container URL; the scraper (GitHub Actions secret)
-  and local `.env` files use the public URL. Keep Coolify DB backups enabled — the VPS
+  The web app connects via the internal container URL. GitHub Actions uses the restricted
+  [database stream](scripts/runner/README.md). Keep PostgreSQL private. Use a disposable
+  local database for tests. Keep Coolify DB backups enabled — the VPS
   holds real state now. Apply migrations with `pnpm db:migrate` **from the repo root**
   (it shells into `apps/scraper` and runs the `migrate` CLI).
 - The old Vercel project `parteidistsipliin` is **legacy**: it only serves a permanent
