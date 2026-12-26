@@ -79,7 +79,22 @@ def match_speaker(speaker: str | None, name_to_id: dict[str, int]) -> int | None
     return name_to_id[best_name] if best_name else None
 
 
+def sitting_links(link: str | None) -> tuple[str | None, ...]:
+    """The Estonian feed added /et/ to existing sitting URLs in December 2026.
+
+    Keep the archived URL first for stable speech keys. Restrict aliases to the
+    official timestamp route. Other sites, languages and deep links stay distinct.
+    """
+    base = "https://stenogrammid.riigikogu.ee/"
+    if link and link.startswith(base):
+        match = re.fullmatch(r"(?:et/)?([0-9]{12})", link[len(base):])
+        if match:
+            return base + match[1], base + "et/" + match[1]
+    return (link,)
+
+
 def _speech_key(link: str | None, ts: str | None, speaker: str | None, text: str) -> str:
+    link = sitting_links(link)[0]
     raw = f"{link}|{ts}|{speaker}|{text[:80]}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 

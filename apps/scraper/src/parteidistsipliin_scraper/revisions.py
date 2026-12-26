@@ -6,7 +6,7 @@ import hashlib
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 
-from parteidistsipliin_scraper.verbatim_parse import SpeechRecord
+from parteidistsipliin_scraper.verbatim_parse import SpeechRecord, sitting_links
 
 
 def _check_coverage(stored, sitting: dict, records: list[SpeechRecord]) -> None:
@@ -58,15 +58,16 @@ def reconcile(conn, number: int, day: date, sitting: dict, records: list[SpeechR
     link = sitting.get("link")
     if not link or sitting.get("membership") != number:
         return 0
-    if any(r.steno_link != link for r in records):
+    links = sitting_links(link)
+    if any(r.steno_link not in links for r in records):
         return 0
     stored = conn.execute(
         """SELECT id,speech_key,spoken_at,superseded,member_id,left(text,160) AS opening
            FROM member_speeches
            LEFT JOIN service_windows USING(term_number,member_id)
-           WHERE term_number=%s AND sitting_date=%s AND steno_link=%s
+           WHERE term_number=%s AND sitting_date=%s AND steno_link=ANY(%s)
              AND (served IS NULL OR sitting_date <@ served)""",
-        (number, day, link),
+        (number, day, list(links)),
     ).fetchall()
     keys = {r.speech_key for r in records}
     retire = [r["id"] for r in stored if not r["superseded"] and r["speech_key"] not in keys]
@@ -109,5 +110,5 @@ def same_metadata(record: SpeechRecord, previous: dict, number: int) -> bool:
         and str(previous["sitting_date"]) == record.sitting_date
         and previous["sitting_type"] == record.sitting_type
         and previous["agenda_title"] == record.agenda_title
-        and previous["steno_link"] == record.steno_link
+        and previous["steno_link"] in sitting_links(record.steno_link)
     )

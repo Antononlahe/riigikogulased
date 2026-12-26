@@ -36,7 +36,7 @@ from parteidistsipliin_scraper.profile_cache import ProfileCache
 from parteidistsipliin_scraper.profile_client import ProfileClient
 from parteidistsipliin_scraper.profile_parse import parse_profile
 from parteidistsipliin_scraper.verbatim_cache import VerbatimCache
-from parteidistsipliin_scraper.verbatim_parse import parse_sitting
+from parteidistsipliin_scraper.verbatim_parse import parse_sitting, sitting_links
 from parteidistsipliin_scraper.writer import (
     WriteContext,
     write_erakond_terms,
@@ -834,7 +834,7 @@ async def _fetch_verbatims(start: date, end: date) -> list[dict]:
                 "/api/steno/verbatims", {"startDate": lo.isoformat(), "endDate": hi.isoformat()}
             )
             for sitting in raw:
-                link = sitting.get("link")
+                link = sitting_links(sitting.get("link"))[0]
                 day = date.fromisoformat(sitting["date"][:10])
                 if not link or link in seen or not lo <= day <= hi:
                     raise ValueError(f"Unexpected or duplicate transcript on {day}")

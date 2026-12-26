@@ -498,3 +498,69 @@ def test_retimed_transcript_needs_matching_text(conn, monkeypatch):
     event["text"] = "School " * 19 + "policy."
     assert cli._ingest_verbatims(conn, [revised], no_lemma=False, fresh=True) == 2
     assert conn.execute("SELECT text FROM web_speeches").fetchall() == [{"text": event["text"]}]
+
+
+def test_estonian_sitting_url_keeps_original_speech_keys(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    old = _transcript("School " * 20)
+    local = _transcript("School " * 20, link="et/202306101200")
+    calls = []
+
+    def lemma(text):
+        calls.append(text)
+        return text.lower()
+
+    monkeypatch.setattr(cli, "lemmatize", lemma)
+    ingest = cli._ingest_verbatims
+    assert ingest(conn, [old], no_lemma=False, fresh=True) == 1
+    key = conn.execute("SELECT speech_key FROM web_speeches").fetchone()["speech_key"]
+    assert ingest(conn, [local], no_lemma=False, fresh=True) == 0
+    assert len(calls) == 1
+    assert conn.execute("SELECT speech_key FROM member_speeches").fetchall() == [
+        {"speech_key": key}
+    ]
+    edited = _transcript("University " * 20, link="et/202306101200")
+    assert ingest(conn, [edited], no_lemma=False, fresh=True) == 2
+    assert conn.execute("SELECT text FROM web_speeches").fetchall() == [
+        {"text": ("University " * 20).strip()}
+    ]
+    assert ingest(conn, [old], no_lemma=False, fresh=True) == 2
+    assert conn.execute("SELECT speech_key FROM web_speeches").fetchall() == [{"speech_key": key}]
+
+
+def test_fresh_replay_resolves_double_import_without_erasing_history(conn, monkeypatch):
+    write_member(conn, member(15, "2023-04-01"), WriteContext(roster_number=15))
+    old = _transcript("School " * 20)
+    local = _transcript("School " * 20, link="et/202306101200")
+    other = _transcript("School " * 20, link="202306101400")
+    monkeypatch.setattr(cli, "lemmatize", lambda text: text.lower())
+    ingest = cli._ingest_verbatims
+    assert ingest(conn, [old, other], no_lemma=False, fresh=True) == 2
+    # Simulate the former importer hashing the localized URL literally.
+    conn.execute(
+        """INSERT INTO member_speeches
+                (member_id,speech_key,spoken_at,sitting_date,text,lemma_text,term_number,steno_link)
+           SELECT member_id,repeat('a',40),spoken_at,sitting_date,text,lemma_text,term_number,%s
+             FROM member_speeches WHERE steno_link=%s""",
+        (local["link"], old["link"]),
+    )
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 3
+    assert ingest(conn, [local], no_lemma=False, fresh=True) == 1
+    assert ingest(conn, [local], no_lemma=False, fresh=True) == 0
+    assert conn.execute("SELECT count(*) n FROM web_speeches").fetchone()["n"] == 2
+    assert conn.execute("SELECT count(*) n FROM member_speeches").fetchone()["n"] == 3
+    assert conn.execute(
+        "SELECT superseded FROM member_speeches WHERE speech_key=repeat('a',40)"
+    ).fetchone()["superseded"]
+
+
+async def test_two_urls_for_the_same_sitting_cannot_be_applied_together(monkeypatch):
+    async def get_json(*args, **kwargs):
+        return [
+            _transcript("School " * 20),
+            _transcript("University " * 20, link="et/202306101200"),
+        ]
+
+    monkeypatch.setattr(cli.ApiClient, "get_json", get_json)
+    with pytest.raises(ValueError, match="duplicate transcript"):
+        await cli._fetch_verbatims(date(2023, 6, 10), date(2023, 6, 10))
